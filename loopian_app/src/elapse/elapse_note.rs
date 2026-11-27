@@ -15,6 +15,23 @@ use super::{elapse_base::*, stack_elapse};
 use crate::common::lpnlib::*;
 use crate::common::txt_common::*;
 
+/// デバッグ表示用の文字列を作る。
+/// 表示するのは verbose のときだけなので、それ以外では文字列を作らず、空の String（メモリを確保しない）を返す。
+/// verbose でないときも format_args! で引数を参照し、未使用の警告が出ないようにする（format_args! は文字列を作らない）
+macro_rules! deb_txt {
+    ($($arg:tt)*) => {{
+        #[cfg(feature = "verbose")]
+        let txt = format!($($arg)*);
+        #[cfg(not(feature = "verbose"))]
+        let txt = {
+            let _ = format_args!($($arg)*);
+            String::new()
+        };
+        txt
+    }};
+}
+pub(crate) use deb_txt;
+
 //*******************************************************************
 //          Note Event Struct
 //*******************************************************************
@@ -198,7 +215,7 @@ impl<T: NoteType> Note for GenericNote<T> {
             #[cfg(feature = "verbose")]
             println!(
                 "On: N{} V{} D{} Trns: {}, MIDI: {}",
-                num, vel, self.duration, self._deb_txt, self.midi_ch
+                num, vel, self.duration, self._deb_txt, midi_ch
             );
             true
         } else {

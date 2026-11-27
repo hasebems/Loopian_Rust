@@ -303,7 +303,7 @@ impl PhraseLoop {
                 .iter()
                 .any(|x: &(u8, String)| x.0 == trans_note)
             {
-                same_time_stuck.push((trans_note, deb_txt.to_string()));
+                same_time_stuck.push((trans_note, deb_txt));
             }
         }
         same_time_stuck.sort_by_key(|x| x.0); // 同タイミングの音をソート
@@ -392,7 +392,7 @@ impl PhraseLoop {
             self.id.sid,      //  loop.sid -> note.pid
             NoteParam::new(
                 &crnt_ev,
-                nep.deb_txt + &format!(" / Pt:{} Lp:{}", self.id.pid, self.id.sid),
+                nep.deb_txt + &deb_txt!(" / Pt:{} Lp:{}", self.id.pid, self.id.sid),
                 (self.keynote, evt_tick, self.inst_part, false),
             ),
             self.phrase_amp,
@@ -401,10 +401,10 @@ impl PhraseLoop {
     }
     fn translate_note(&mut self, rt_tbl: (i16, i16), ev_note: u8, next_tick: i32) -> (u8, String) {
         if rt_tbl.0 == NO_ROOT && rt_tbl.1 == NO_TABLE {
-            return (ev_note, "no chord".to_string());
+            return (ev_note, deb_txt!("no chord"));
         }
         let ctbl = rt_tbl.1;
-        let deb_txt: String;
+        let trns_kind: &str; // デバッグ表示用
         let trans_note: u8;
         let root: i16 = get_note_from_root(rt_tbl.0);
         let (movable_scale, mut para_note) = txt2seq_cmps::is_movable_scale(ctbl, root);
@@ -413,7 +413,7 @@ impl PhraseLoop {
                 para_note -= 12;
             }
             trans_note = translate_note_parascl(para_note, ctbl, ev_note);
-            deb_txt = "para_sc:".to_string();
+            trns_kind = "para_sc:";
         } else {
             let option = self.specify_trans_option(next_tick, ev_note);
             match option {
@@ -424,19 +424,19 @@ impl PhraseLoop {
                         tgt_nt -= 12;
                     }
                     trans_note = translate_note_com(root, ctbl, tgt_nt as u8);
-                    deb_txt = "para:".to_string();
+                    trns_kind = "para:";
                 }
                 TrnsType::Com => {
                     trans_note = translate_note_com(root, ctbl, ev_note);
-                    deb_txt = "com:".to_string();
+                    trns_kind = "com:";
                 }
                 TrnsType::NoTrns => {
                     trans_note = ev_note;
-                    deb_txt = "none:".to_string();
+                    trns_kind = "none:";
                 }
                 TrnsType::Arp(nt_diff) => {
                     trans_note = translate_note_arp2(root, ctbl, ev_note, nt_diff, self.last_note);
-                    deb_txt = "arp:".to_string();
+                    trns_kind = "arp:";
                 }
             }
         }
@@ -444,7 +444,7 @@ impl PhraseLoop {
         //crnt_ev[NOTE] = trans_note;
         (
             trans_note.clamp(0, 127),
-            deb_txt + &(root.to_string() + "-" + &ctbl.to_string()),
+            deb_txt!("{}{}-{}", trns_kind, root, ctbl),
         )
     }
     fn specify_trans_option(&self, next_tick: i32, note: u8) -> TrnsType {
