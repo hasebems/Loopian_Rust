@@ -44,7 +44,7 @@ impl PhrLoopWrapper {
         loop_id: u32,
         turnnote: i16,
         inst_part: InstPart,
-        phr_stock: PhrData,
+        (phr_stock, evts): (&PhrData, Vec<PhrEvt>), // evts: phr_stock.evts に Beat Filter をかけたもの
     ) -> Self {
         let mut repeat_tick = phr_stock.whole_tick as i32;
         let max_loop_msr = if repeat_tick == 0 {
@@ -73,7 +73,7 @@ impl PhrLoopWrapper {
             PhraseLoopParam::new(
                 pbp.keynote,
                 crnt_msr,
-                phr_stock.evts.to_vec(),
+                evts,
                 phr_stock.ana.to_vec(),
                 phr_stock.whole_tick as i32,
                 turnnote,
@@ -685,10 +685,10 @@ impl PhrLoopManager {
             inst_b.set_destroy();
         }
 
-        // 現在の Phrase Data を取得
-        let mut phr_stock = self.phr_stock[self.phr_idx].clone();
+        // 現在の Phrase Data を取得（コピーせず参照する）
+        let phr_stock = &self.phr_stock[self.phr_idx];
         let beat_tick = estk.tg().get_beat_tick();
-        phr_stock.evts = beat_filter(&phr_stock.evts, estk.get_bpm(), beat_tick.0, beat_tick.1); // Beat Filter 処理
+        let evts = beat_filter(&phr_stock.evts, estk.get_bpm(), beat_tick.0, beat_tick.1); // Beat Filter 処理
 
         // Phrase Loop Wrapper を生成
         let pinst = PhrLoopWrapper::new(
@@ -698,7 +698,7 @@ impl PhrLoopManager {
             self.loop_id + 1, // loop_id をインクリメント
             self.turnnote,
             self.inst_part,
-            phr_stock,
+            (phr_stock, evts),
         );
         if self.a_is_gened_last || overwrite_b {
             // instance_b を使用

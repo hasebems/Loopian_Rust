@@ -27,7 +27,6 @@ pub struct ClusterPattern {
     ptn_amp: Amp,
     ptn_each_dur: i32,
     ptn_max_vce: i32,
-    analys: Vec<AnaEvt>,
     arpeggio: bool,
 
     part: u32,
@@ -60,13 +59,13 @@ impl ClusterPattern {
         keynote: u8,
         inst_part: InstPart,
         mst: (i32, i32, i32, i32), // (notational_msr, real_msr, real_tick, tick_for_onemsr)
-        (ptn, ana, artic_rate, phrase_amp): (ClsPatternEvt, Vec<AnaEvt>, i32, i16),
+        (ptn, ana, artic_rate, phrase_amp): (ClsPatternEvt, &[AnaEvt], i32, i16),
         //        ptn: ClsPatternEvt,
-        //        ana: Vec<AnaEvt>,
+        //        ana: &[AnaEvt],
         //        artic_rate: i32,
         //        phrase_amp: i16,
     ) -> Rc<RefCell<Self>> {
-        let para = get_para(&ana);
+        let para = get_para(ana);
         //let artic_rate = get_artic_rate(&ana, true);
         //let phrase_amp = get_amp(&ana);
 
@@ -107,7 +106,6 @@ impl ClusterPattern {
                 ptn.each_dur as i32
             },
             ptn_max_vce: ptn.max_count as i32,
-            analys: ana,
             arpeggio: floating,
             part,
             keynote,
@@ -317,7 +315,6 @@ impl Elapse for ClusterPattern {
     }
     /// 再生データを消去
     fn clear(&mut self, _estk: &mut ElapseStack) {
-        self.analys = Vec::new();
         self.play_counter = 0;
         self.last_note = INVALID as i16;
         self.next_msr = 0;

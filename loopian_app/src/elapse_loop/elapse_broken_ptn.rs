@@ -30,7 +30,6 @@ pub struct BrokenPattern {
     next_index: usize,
     oct_up: i16,
     note_close_to: i16,
-    analys: Vec<AnaEvt>,
 
     part: u32,
     keynote: u8,
@@ -57,13 +56,13 @@ impl BrokenPattern {
         keynote: u8,
         inst_part: InstPart,
         msr: i32, // crnt_msr
-        (ptn, ana, artic_rate, phrase_amp): (BrkPatternEvt, Vec<AnaEvt>, i32, i16),
+        (ptn, ana, artic_rate, phrase_amp): (BrkPatternEvt, &[AnaEvt], i32, i16),
         //        ptn: BrkPatternEvt,
-        //        ana: Vec<AnaEvt>,
+        //        ana: &[AnaEvt],
         //        artic_rate: i32,
         //        phrase_amp: i16,
     ) -> Rc<RefCell<Self>> {
-        let para = get_para(&ana);
+        let para = get_para(ana);
         //let artic_rate = get_artic_rate(&ana, true);
         //let phrase_amp = get_amp(&ana);
         #[cfg(feature = "verbose")]
@@ -84,7 +83,6 @@ impl BrokenPattern {
             next_index: 0,
             oct_up: 0,
             note_close_to: ptn.lowest,
-            analys: ana,
             part,
             keynote,
             inst_part,
@@ -288,7 +286,6 @@ impl Elapse for BrokenPattern {
     }
     /// 再生データを消去
     fn clear(&mut self, _estk: &mut ElapseStack) {
-        self.analys = Vec::new();
         self.play_counter = 0;
         self.last_note = INVALID as i16;
         self.next_msr = 0;

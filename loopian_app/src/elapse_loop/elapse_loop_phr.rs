@@ -217,8 +217,10 @@ impl PhraseLoop {
     ) -> i32 {
         let mut next_tick: i32;
         let mut trace: usize = self.play_counter;
-        let phr = self.phrase.to_vec();
-        let max_ev = self.phrase.len();
+        // ループの中で &mut self のメソッドを呼ぶので、phrase を一時的に取り出して参照で回す。
+        // ループの中のメソッドは self.phrase を使わない。ループを抜けたら必ず戻す
+        let phr = std::mem::take(&mut self.phrase);
+        let max_ev = phr.len();
 
         loop {
             if max_ev <= trace {
@@ -227,8 +229,7 @@ impl PhraseLoop {
             }
             next_tick = phr[trace].tick() as i32;
             if next_tick <= elapsed_tick {
-                let evtx = phr[trace].clone();
-                match evtx {
+                match &phr[trace] {
                     PhrEvt::Note(ev) => {
                         if trace == 0 {
                             self.init_violin_part(estk);
@@ -243,7 +244,7 @@ impl PhraseLoop {
                             self.translate_note(rt_tbl, input_note, next_tick);
                         let nep = NoteEventPrm {
                             trace: trace * 10,
-                            ev,
+                            ev: ev.clone(), // NoteEvt はヒープを使わないので、コピーは軽い
                             trans_note,
                             deb_txt,
                         };
@@ -251,13 +252,13 @@ impl PhraseLoop {
                     }
                     PhrEvt::NoteList(ev) => {
                         let rt_tbl = self.get_root_tbl(estk, crnt_);
-                        self.note_on_at_the_same_time(crnt_, estk, &ev, rt_tbl, next_tick);
+                        self.note_on_at_the_same_time(crnt_, estk, ev, rt_tbl, next_tick);
                     }
                     PhrEvt::BrkPtn(ev) => {
-                        self.set_broken(crnt_, ev, estk);
+                        self.set_broken(crnt_, ev.clone(), estk);
                     }
                     PhrEvt::ClsPtn(ev) => {
-                        self.set_cluster(crnt_, ev, estk);
+                        self.set_cluster(crnt_, ev.clone(), estk);
                         self.set_artic_rate(self.artic_rate);
                         self.set_phrase_amp(self.phrase_amp);
                     }
@@ -268,6 +269,7 @@ impl PhraseLoop {
             }
             trace += 1;
         }
+        self.phrase = phr;
         self.play_counter = trace;
         self.check_next_evt_and_set_floating(trace);
         next_tick
@@ -471,7 +473,7 @@ impl PhraseLoop {
             self.keynote,
             self.inst_part,
             tk.0,
-            (ev, self.analys.to_vec(), self.artic_rate, self.phrase_amp),
+            (ev, &self.analys, self.artic_rate, self.phrase_amp),
         );
         estk.add_elapse(Rc::clone(&ptn));
     }
@@ -493,7 +495,7 @@ impl PhraseLoop {
                 self.flt.just_crnt().tick,
                 self.flt.just_crnt().tick_for_onemsr,
             ),
-            (ev, self.analys.to_vec(), self.artic_rate, self.phrase_amp),
+            (ev, &self.analys, self.artic_rate, self.phrase_amp),
         );
         estk.add_elapse(Rc::clone(&ptn));
     }
@@ -502,8 +504,7 @@ impl PhraseLoop {
         if next_idx >= self.phrase.len() {
             return; //  次のイベントがない場合は、何もしない
         }
-        let next_evt = self.phrase[next_idx].clone();
-        match next_evt {
+        match &self.phrase[next_idx] {
             PhrEvt::NoteList(ev) => {
                 if ev.floating {
                     self.flt.turnon_floating();
@@ -625,14 +626,13 @@ impl Loop for PhraseLoop {
         let elapsed_tick = elapsed_msr * crnt_.tick_for_onemsr;
         let mut next_tick: i32;
         let mut trace: usize = self.play_counter;
-        let phr = self.phrase.to_vec();
         let max_ev = self.phrase.len();
         loop {
             if max_ev <= trace {
                 next_tick = END_OF_DATA; // means sequence finished
                 break;
             }
-            next_tick = phr[trace].tick() as i32;
+            next_tick = self.phrase[trace].tick() as i32;
             if next_tick >= elapsed_tick {
                 break;
             }
