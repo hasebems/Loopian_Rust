@@ -835,19 +835,8 @@ impl ElapseStack {
         }
     }
     fn destroy_finished_elps(&mut self) {
-        loop {
-            let mut removed_num: i32 = -1;
-            for (i, elps) in self.elapse_vec.iter().enumerate() {
-                if elps.borrow().destroy_me() {
-                    self.elapse_vec.remove(i);
-                    removed_num = i as i32;
-                    break;
-                }
-            }
-            if removed_num == -1 {
-                break;
-            }
-        }
+        // 残りの順番は変えずに、終わったものだけを一度の走査で取り除く
+        self.elapse_vec.retain(|elps| !elps.borrow().destroy_me());
     }
     //*******************************************************************
     //      Update GUI
