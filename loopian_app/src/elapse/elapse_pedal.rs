@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use super::elapse_base::*;
 use super::stack_elapse::ElapseStack;
-use super::tickgen::CrntMsrTick;
+use super::tickgen::CrntTick;
 use crate::common::lpnlib::*;
 use crate::elapse_loop::floating_tick::*;
 
@@ -92,8 +92,8 @@ impl Elapse for Damper {
         self.destroy = true;
     }
     /// 再生 msr/tick に達したらコールされる
-    fn process(&mut self, crnt_: &CrntMsrTick, estk: &mut ElapseStack) {
-        if (crnt_.msr == self.next_msr && crnt_.tick >= self.next_tick)
+    fn process(&mut self, crnt_: &CrntTick, estk: &mut ElapseStack) {
+        if (crnt_.msr == self.next_msr && crnt_.tick_in_msr >= self.next_tick)
             || (crnt_.msr > self.next_msr)
         {
             self.damper_evt(estk);
@@ -164,7 +164,7 @@ impl PedalLoop {
             next_tick: 0,
         }
     }
-    fn play_damper_msg(&mut self, crnt_: &CrntMsrTick, estk: &mut ElapseStack) {
+    fn play_damper_msg(&mut self, crnt_: &CrntTick, estk: &mut ElapseStack) {
         if self.destroy {
             return;
         }
@@ -184,9 +184,9 @@ impl PedalLoop {
                 self.destroy = true;
             } else {
                 let (msr, tick) = self.gen_msr_tick(&ntcrnt_, self.next_tick_in_phrase);
-                let mt = CrntMsrTick {
+                let mt = CrntTick {
                     msr,
-                    tick,
+                    tick_in_msr: tick,
                     tick_for_onemsr: ntcrnt_.tick_for_onemsr,
                     ..Default::default()
                 };
@@ -194,16 +194,16 @@ impl PedalLoop {
                 if let Some(rlcrnt_) = self.flt.convert_to_real(&mt) {
                     // FloatingTick の変換結果を使って、次の小節とTickを設定する
                     self.next_msr = rlcrnt_.msr;
-                    self.next_tick = rlcrnt_.tick;
+                    self.next_tick = rlcrnt_.tick_in_msr;
                 } else {
                     // FloatingTick の変換結果が None の場合は、現在の crnt_ をそのまま使用
                     self.next_msr = mt.msr;
-                    self.next_tick = mt.tick;
+                    self.next_tick = mt.tick_in_msr;
                 }
             }
         }
     }
-    fn generate_damper_event(&mut self, crnt_: &CrntMsrTick, estk: &mut ElapseStack) -> i32 {
+    fn generate_damper_event(&mut self, crnt_: &CrntTick, estk: &mut ElapseStack) -> i32 {
         let evt = &self.damper_msg[self.play_counter];
         let val = Self::convert_pos_to_value(evt.position);
         let dmpr: Rc<RefCell<dyn Elapse>> = Damper::new(
@@ -231,7 +231,7 @@ impl PedalLoop {
         }
     }
     /// Pedal Part に PhrData メッセージを受信する
-    /*pub fn rcv_phr_msg(&mut self, msg: PhrData, _crnt_: &CrntMsrTick, _estk_: &mut ElapseStack) {
+    /*pub fn rcv_phr_msg(&mut self, msg: PhrData, _crnt_: &CrntTick, _estk_: &mut ElapseStack) {
         let evts = msg.evts;
         let mut damper_flag: bool = false;
         let mut sostenuto_flag: bool = false;
@@ -304,7 +304,7 @@ impl Elapse for PedalLoop {
         self.next_msr = 0;
         self.next_tick = 0;
     }
-    fn process(&mut self, crnt_: &CrntMsrTick, estk: &mut ElapseStack) {
+    fn process(&mut self, crnt_: &CrntTick, estk: &mut ElapseStack) {
         // Damper PhrData メッセージがある場合の処理
         if self.play_counter == 0 {
             self.tick_for_onebeat = estk.tg().get_beat_tick().1;
@@ -329,7 +329,7 @@ impl Loop for PedalLoop {
         self.first_msr_num
     }
     /// Loopの途中から再生するための小節数を設定
-    fn set_forward(&mut self, crnt_: &CrntMsrTick, elapsed_msr: i32) {
+    fn set_forward(&mut self, crnt_: &CrntTick, elapsed_msr: i32) {
         self.first_msr_num = crnt_.msr - elapsed_msr;
     }
 }
@@ -403,7 +403,7 @@ impl PedalPart {
     }
     /// 1小節分の Damper Event を生成する。小節頭でコールされる
     /// 返り値: (Damper Event List, 次の Tick)
-    fn gen_damper_events_in_msr(&mut self, crnt_: &CrntMsrTick, estk: &mut ElapseStack) {
+    fn gen_damper_events_in_msr(&mut self, crnt_: &CrntTick, estk: &mut ElapseStack) {
         let (tick_for_onemsr, tick_for_onebeat) = estk.tg().get_beat_tick();
         let beat_num: usize = (tick_for_onemsr / tick_for_onebeat) as usize;
 
@@ -429,7 +429,7 @@ impl PedalPart {
     }
     /// 各パートのChord情報より、Damper 情報を beat にどんどん足していく
     fn merge_chord_map(
-        crnt_: &CrntMsrTick,
+        crnt_: &CrntTick,
         estk: &mut ElapseStack,
         part_num: usize,
         mut chord_map: Vec<PedalPos>,
@@ -525,14 +525,14 @@ impl PedalPart {
         }
     }
     /// Pedal Part に PhrData メッセージを受信する
-    pub fn rcv_phr_msg(&mut self, msg: PhrData, _crnt_: &CrntMsrTick, _estk: &mut ElapseStack) {
+    pub fn rcv_phr_msg(&mut self, msg: PhrData, _crnt_: &CrntTick, _estk: &mut ElapseStack) {
         if msg.evts.is_empty() {
             self.pedal_msg = None;
         } else {
             self.pedal_msg = Some(msg);
         }
     }
-    fn begin_new_loop(&mut self, crnt_: &CrntMsrTick, estk: &mut ElapseStack, msg: &PhrData) {
+    fn begin_new_loop(&mut self, crnt_: &CrntTick, estk: &mut ElapseStack, msg: &PhrData) {
         let ploop = Rc::new(RefCell::new(PedalLoop::new(
             crnt_.msr as u32,
             self.id.sid,
@@ -581,7 +581,7 @@ impl Elapse for PedalPart {
         self.next_msr = 0;
         self.next_tick = 0;
     }
-    fn process(&mut self, crnt_: &CrntMsrTick, estk: &mut ElapseStack) {
+    fn process(&mut self, crnt_: &CrntTick, estk: &mut ElapseStack) {
         if let Some(pmsg) = &self.pedal_msg {
             if self.loop_whole_tick != 0 {
                 self.elapsed_tick += crnt_.tick_for_onemsr;

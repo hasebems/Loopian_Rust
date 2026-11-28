@@ -9,7 +9,7 @@ use crate::cmd::txt2seq_cmps::*;
 use crate::common::lpnlib::*;
 use crate::elapse::elapse_part::PartBasicPrm;
 use crate::elapse::stack_elapse::ElapseStack;
-use crate::elapse::tickgen::CrntMsrTick;
+use crate::elapse::tickgen::CrntTick;
 
 //*******************************************************************
 //          Composition Loop Struct
@@ -150,10 +150,10 @@ impl CompositionMap {
         }
         (msr, beat)
     }
-    pub fn loop_msr_beat(&self, crnt_: &CrntMsrTick) -> (isize, isize) {
+    pub fn loop_msr_beat(&self, crnt_: &CrntTick) -> (isize, isize) {
         let max_beat = self.max_beat.max(1);
         let tick_for_onebeat = (crnt_.tick_for_onemsr / (max_beat as i32)).max(1);
-        let mut beat = (crnt_.tick / tick_for_onebeat) as isize;
+        let mut beat = (crnt_.tick_in_msr / tick_for_onebeat) as isize;
         let max_beat_idx = max_beat.saturating_sub(1) as isize;
         if beat < 0 {
             beat = 0;
@@ -171,7 +171,7 @@ impl CompositionMap {
         }
         Self::check_msr_beat(msr, beat)
     }
-    pub fn gen_damper_ev_map(&self, crnt_: &CrntMsrTick, max_beat: usize) -> Vec<PedalPos> {
+    pub fn gen_damper_ev_map(&self, crnt_: &CrntTick, max_beat: usize) -> Vec<PedalPos> {
         let cmsr = if crnt_.msr >= self.first_msr_num {
             (crnt_.msr - self.first_msr_num) as usize
         } else {
@@ -213,7 +213,7 @@ impl CompositionMap {
         println!("<gen_damper_ev_map for Damper> damper_map={:?}", damper_map);
         damper_map
     }
-    pub fn gen_vari_num(&mut self, crnt_: &CrntMsrTick) -> i16 {
+    pub fn gen_vari_num(&mut self, crnt_: &CrntTick) -> i16 {
         let (msr, _beat) = self.loop_msr_beat(crnt_);
         self.vari_map[msr as usize].unwrap_or(0)
     }
@@ -254,7 +254,7 @@ impl CompositionMap {
         (root, tbl)
     }
     /// 表示用に定期的に呼ばれ、root と tbl を更新する
-    pub fn gen_chord_name(&mut self, crnt_: &CrntMsrTick) -> String {
+    pub fn gen_chord_name(&mut self, crnt_: &CrntTick) -> String {
         let (msr, beat) = self.loop_msr_beat(crnt_);
         let mut root = NO_ROOT;
         let mut tbl = NO_TABLE;
@@ -344,7 +344,7 @@ impl CmpsLoopMediator {
         self.first_msr_num = 1; // 1小節目から開始
         self.state_reserve = true;
     }
-    pub fn msrtop(&mut self, crnt_: &CrntMsrTick, estk: &mut ElapseStack, pbp: PartBasicPrm) {
+    pub fn msrtop(&mut self, crnt_: &CrntTick, estk: &mut ElapseStack, pbp: PartBasicPrm) {
         if self.state_reserve {
             // 前小節にて phrase/pattern 指定された時
             if crnt_.msr == 0 {
@@ -420,10 +420,13 @@ impl CmpsLoopMediator {
         self.do_loop = true;
     }
     /// 新たに Loop Obj.を生成
-    fn new_loop(&mut self, crnt_: &CrntMsrTick, estk: &mut ElapseStack) {
+    fn new_loop(&mut self, crnt_: &CrntTick, estk: &mut ElapseStack) {
         if let Some(ref nxcmps) = self.next_cmps {
             #[cfg(feature = "verbose")]
-            println!("New Composition Loop! M:{:?},T:{:?}", crnt_.msr, crnt_.tick);
+            println!(
+                "New Composition Loop! M:{:?},T:{:?}",
+                crnt_.msr, crnt_.tick_in_msr
+            );
             if crnt_.msr != 0 {
                 // msr==0(再生開始直後)は start() で設定済みの first_msr_num(=1) を保持する
                 self.first_msr_num = crnt_.msr; // 計測開始の更新
@@ -470,7 +473,7 @@ impl CmpsLoopMediator {
             }
         }
     }
-    fn stay_loop(&mut self, crnt_: &CrntMsrTick) {
+    fn stay_loop(&mut self, crnt_: &CrntTick) {
         self.first_msr_num = crnt_.msr;
         if let Some(ref mut cmp) = self.cmps {
             cmp.set_first_msr_num(self.first_msr_num);
@@ -533,14 +536,14 @@ impl CmpsLoopMediator {
     /// Not Yet:
     /// いずれ、未来の小節の情報を取得できるようにする
     /// cmps（現在）か next_cmps（未来）のどちらかを選択する
-    pub fn get_damper_ev_map(&self, crnt_: &CrntMsrTick, max_beat: usize) -> Vec<PedalPos> {
+    pub fn get_damper_ev_map(&self, crnt_: &CrntTick, max_beat: usize) -> Vec<PedalPos> {
         if let Some(ref cmp) = self.cmps {
             cmp.gen_damper_ev_map(crnt_, max_beat)
         } else {
             vec![PedalPos::NoEvt; max_beat]
         }
     }
-    pub fn get_chord(&self, designated_: &CrntMsrTick) -> (i16, i16) {
+    pub fn get_chord(&self, designated_: &CrntTick) -> (i16, i16) {
         if designated_.msr >= self.first_msr_num + self.max_msr {
             // 指定された小節が、ループサイズを超えている場合 & 現在 Composition Loop が存在する場合
             if self.cmps.is_some()
@@ -558,14 +561,14 @@ impl CmpsLoopMediator {
             (NO_ROOT, NO_TABLE)
         }
     }
-    pub fn get_chord_name(&mut self, crnt_: &CrntMsrTick) -> String {
+    pub fn get_chord_name(&mut self, crnt_: &CrntTick) -> String {
         if let Some(ref mut cmp) = self.cmps {
             cmp.gen_chord_name(crnt_)
         } else {
             "-".to_string()
         }
     }
-    pub fn get_vari_num(&mut self, crnt_: &CrntMsrTick) -> i16 {
+    pub fn get_vari_num(&mut self, crnt_: &CrntTick) -> i16 {
         if let Some(ref mut cmp) = self.cmps {
             cmp.gen_vari_num(crnt_)
         } else {

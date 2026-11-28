@@ -9,7 +9,7 @@ use std::rc::Rc;
 use super::elapse_base::*;
 use super::elapse_note::*;
 use super::stack_elapse::ElapseStack;
-use super::tickgen::CrntMsrTick;
+use super::tickgen::CrntTick;
 use crate::cmd::txt2seq_cmps::*;
 use crate::common::lpnlib::*;
 use crate::common::txt_common::*;
@@ -35,7 +35,7 @@ pub struct Flow {
     id: ElapseId,
     priority: u32,
 
-    old_msr_tick: CrntMsrTick,
+    old_msr_tick: CrntTick,
     note_stock: Vec<NoteStock>,
     keynote: u8,
     root: i16,
@@ -60,9 +60,9 @@ impl Flow {
                 elps_type: ElapseType::TpFlow,
             },
             priority: PRI_FLOW,
-            old_msr_tick: CrntMsrTick {
+            old_msr_tick: CrntTick {
                 msr: 0,
-                tick: 0,
+                tick_in_msr: 0,
                 tick_for_onemsr: 0,
                 ..Default::default()
             },
@@ -105,7 +105,7 @@ impl Flow {
     pub fn rcv_midi(
         &mut self,
         estk_: &mut ElapseStack,
-        crnt_: &CrntMsrTick,
+        crnt_: &CrntTick,
         status: u8,
         locate: u8,
         org_vel: u8,
@@ -149,7 +149,7 @@ impl Flow {
                 let (msr, tick) = if !self.note_stock.is_empty() {
                     self.calculate_tick(crnt_)
                 } else {
-                    (crnt_.msr, crnt_.tick)
+                    (crnt_.msr, crnt_.tick_in_msr)
                 };
                 self.note_on_flow(estk_, crnt_, locate, vel, (msr, tick));
             } else if note_off {
@@ -188,11 +188,11 @@ impl Flow {
             estk_.midi_out_flow(status, real_note + self.keynote, 0x40);
         }
     }
-    fn calculate_tick(&self, crnt_: &CrntMsrTick) -> (i32, i32) {
+    fn calculate_tick(&self, crnt_: &CrntTick) -> (i32, i32) {
         let (msr, tick) = {
             let msr: i32;
             let tick: i32;
-            let tk = (crnt_.tick / self.tick_resolution + 1) * self.tick_resolution;
+            let tk = (crnt_.tick_in_msr / self.tick_resolution + 1) * self.tick_resolution;
             if tk >= crnt_.tick_for_onemsr {
                 msr = crnt_.msr + 1;
                 tick = tk - crnt_.tick_for_onemsr;
@@ -207,7 +207,7 @@ impl Flow {
     fn note_on_flow(
         &mut self,
         estk: &mut ElapseStack,
-        crnt_: &CrntMsrTick,
+        crnt_: &CrntTick,
         locate: u8,
         vel: i16,
         tk: (i32, i32),
@@ -221,7 +221,7 @@ impl Flow {
         let mut amp = Amp::default();
         amp.note_amp = vel;
         let ev = NoteEvt {
-            tick: crnt_.tick as i16,
+            tick: crnt_.tick_in_msr as i16,
             dur: 0, // 必要ない
             note: NoteNum::Num(real_note),
             floating: false,
@@ -229,16 +229,16 @@ impl Flow {
             trns: TrnsType::NoTrns,
             artic: 100,
         };
-        let evt_tick = CrntMsrTick {
+        let evt_tick = CrntTick {
             msr: tk.0,
-            tick: tk.1,
+            tick_in_msr: tk.1,
             tick_for_onemsr: crnt_.tick_for_onemsr,
             ..Default::default()
         };
         let nt = create_note(
             self.inst_part,
-            (crnt_.msr * crnt_.tick_for_onemsr + crnt_.tick) as u32, //  unique number
-            self.id.sid,                                             //  loop.sid -> note.pid
+            (crnt_.msr * crnt_.tick_for_onemsr + crnt_.tick_in_msr) as u32, //  unique number
+            self.id.sid,                                                    //  loop.sid -> note.pid
             NoteParam::new(
                 &ev,
                 deb_txt!(" Pt:{} Flow:{}", self.id.pid, self.id.sid),
@@ -291,7 +291,7 @@ impl Flow {
         self.translation_tbl = tblnum as i16;
         self.keynote = keynote;
     }
-    fn detect_real_note(&mut self, estk: &mut ElapseStack, crnt_: &CrntMsrTick, locate: i16) -> u8 {
+    fn detect_real_note(&mut self, estk: &mut ElapseStack, crnt_: &CrntTick, locate: i16) -> u8 {
         let mut real_note = Self::note_appropriate(locate);
         if self.during_play {
             if let Some(pt) = estk.part(self.id.pid) {
@@ -342,7 +342,7 @@ impl Elapse for Flow {
     /// 再生データを消去
     fn clear(&mut self, _estk: &mut ElapseStack) {}
     /// 再生 msr/tick に達したらコールされる
-    fn process(&mut self, crnt_: &CrntMsrTick, _estk: &mut ElapseStack) {
+    fn process(&mut self, crnt_: &CrntTick, _estk: &mut ElapseStack) {
         if crnt_.msr != self.old_msr_tick.msr {
             // 小節が変わった
             self.check_destroy();

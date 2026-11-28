@@ -12,7 +12,7 @@ use crate::common::lpnlib::*;
 use crate::elapse::elapse_base::*;
 use crate::elapse::elapse_part::*;
 use crate::elapse::stack_elapse::ElapseStack;
-use crate::elapse::tickgen::CrntMsrTick;
+use crate::elapse::tickgen::CrntTick;
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 enum LoopPhase {
@@ -37,7 +37,7 @@ struct PhrLoopWrapper {
 }
 impl PhrLoopWrapper {
     pub fn new(
-        //crnt_: &CrntMsrTick,
+        //crnt_: &CrntTick,
         tick_for_onemsr: i32,
         crnt_msr: i32,
         pbp: PartBasicPrm,
@@ -91,7 +91,7 @@ impl PhrLoopWrapper {
         }
     }
     /// 現在の PhraseLoop の状態を返す
-    pub fn crnt_phase(&self, crnt_: &CrntMsrTick) -> LoopPhase {
+    pub fn crnt_phase(&self, crnt_: &CrntTick) -> LoopPhase {
         if crnt_.msr < self.begin_phr {
             LoopPhase::BeforeBeginPhr
         } else if crnt_.msr == self.begin_phr {
@@ -111,7 +111,7 @@ impl PhrLoopWrapper {
         // PhraseLoop の destroy をセット
         self.phrase.borrow_mut().set_destroy();
     }
-    fn is_crnt(&self, crnt_: &CrntMsrTick) -> bool {
+    fn is_crnt(&self, crnt_: &CrntTick) -> bool {
         let phase = self.crnt_phase(crnt_);
         phase == LoopPhase::AfterBeginCnct || phase == LoopPhase::OneBarBeforeEndCnct
     }
@@ -160,7 +160,7 @@ impl PhrLoopManager {
             keynote_stock: None, // 0-11
         }
     }
-    pub fn msrtop(&mut self, crnt_: &CrntMsrTick, estk: &mut ElapseStack, pbp: PartBasicPrm) {
+    pub fn msrtop(&mut self, crnt_: &CrntTick, estk: &mut ElapseStack, pbp: PartBasicPrm) {
         self.delete_by_del_ev();
         // Phrase Loop の状態を確認し、新 Phrase の再生開始処理などを行う
         if let Some(idx) = self.exists_msr_phr(crnt_) {
@@ -226,7 +226,7 @@ impl PhrLoopManager {
             self.begin_phr_ev = true;
         }
     }
-    pub fn sync(&mut self, crnt_: &CrntMsrTick, estk_: &mut ElapseStack, pbp: PartBasicPrm) {
+    pub fn sync(&mut self, crnt_: &CrntTick, estk_: &mut ElapseStack, pbp: PartBasicPrm) {
         self.phr_idx = 0; // 0: Normal
         self.gen_phr_alternately(crnt_, estk_, pbp, None); // Alternate
     }
@@ -236,7 +236,7 @@ impl PhrLoopManager {
     pub fn rcv_phrase(
         &mut self,
         msg: PhrData,
-        crnt_: &CrntMsrTick,
+        crnt_: &CrntTick,
         estk_: &mut ElapseStack,
         pbp: PartBasicPrm,
         during_play: bool,
@@ -264,7 +264,7 @@ impl PhrLoopManager {
         None
     }
     /// GUI で表示する Phrase Loop の小節数を返す
-    pub fn gen_msrcnt(&self, crnt_: &CrntMsrTick) -> Option<(i32, i32)> {
+    pub fn gen_msrcnt(&self, crnt_: &CrntTick) -> Option<(i32, i32)> {
         if let Some(phrloop) = self.loop_phr(crnt_) {
             let denomirator = phrloop.max_loop_msr;
             let numerator = crnt_.msr - phrloop.phrase.borrow().first_msr_num();
@@ -322,7 +322,7 @@ impl PhrLoopManager {
         self.keynote_stock = Some(knt);
     }
     //---------------------------------------------------------------
-    fn _deb(&self, _crnt_: &CrntMsrTick) {
+    fn _deb(&self, _crnt_: &CrntTick) {
         if let (Some(inst_a), Some(inst_b)) =
             (self.phr_instance_a.as_ref(), self.phr_instance_b.as_ref())
         {
@@ -353,7 +353,7 @@ impl PhrLoopManager {
         }
         None
     }
-    fn loop_phr(&self, crnt_: &CrntMsrTick) -> Option<&PhrLoopWrapper> {
+    fn loop_phr(&self, crnt_: &CrntTick) -> Option<&PhrLoopWrapper> {
         if self.a_is_gened_last {
             if let Some(inst_a) = &self.phr_instance_a {
                 // a が DuringBeginPhr より後なら、a を返す
@@ -378,7 +378,7 @@ impl PhrLoopManager {
         None
     }
     /// ana のみのイベントを受信した場合の処理
-    fn rcv_ana(&mut self, ana: Vec<AnaEvt>, crnt_: &CrntMsrTick) {
+    fn rcv_ana(&mut self, ana: Vec<AnaEvt>, crnt_: &CrntTick) {
         for evt in ana {
             if let AnaEvt::Exp(ae) = evt {
                 match ae.atype {
@@ -429,7 +429,7 @@ impl PhrLoopManager {
     }
 
     /// 振幅遷移を設定: 1小節かけて段階的に到達
-    fn set_amp_with_transition(&self, target_amp: i16, modifier: i16, crnt_: &CrntMsrTick) {
+    fn set_amp_with_transition(&self, target_amp: i16, modifier: i16, crnt_: &CrntTick) {
         // dyn(<f), dyn(>p) の遷移は、1小節（tick_for_onemsr）かけて実行
         // phraseサイズに関わらず常に最大1小節分の遷移期間を確保
         let end_tick = crnt_.tick_for_onemsr - 1;
@@ -505,7 +505,7 @@ impl PhrLoopManager {
     fn append_phrase(
         &mut self,
         msg: PhrData,
-        crnt_: &CrntMsrTick,
+        crnt_: &CrntTick,
         estk_: &mut ElapseStack,
         pbp: PartBasicPrm,
         during_play: bool,
@@ -598,7 +598,7 @@ impl PhrLoopManager {
             },
         )
     }
-    fn exists_msr_phr(&self, crnt_: &CrntMsrTick) -> Option<usize> {
+    fn exists_msr_phr(&self, crnt_: &CrntTick) -> Option<usize> {
         for (i, phr) in self.phr_stock.iter().enumerate() {
             if phr.vari == PhraseAs::Measure((crnt_.msr as usize) + 1) {
                 return Some(i);
@@ -615,7 +615,7 @@ impl PhrLoopManager {
         None
     }
     /// Phrase Loop が end prepare 小節かどうか
-    fn if_end_prpr(&self, crnt_: &CrntMsrTick) -> bool {
+    fn if_end_prpr(&self, crnt_: &CrntTick) -> bool {
         if self.get_crnt_phr_phase(crnt_) == LoopPhase::OneBarBeforeEndCnct {
             // Phrase Loop の end_cnct 前の小節
             return true;
@@ -623,7 +623,7 @@ impl PhrLoopManager {
         false
     }
     /// 変更前後の Phrase Loop の条件を確認し、追いかけ再生を行う
-    fn chasing_play(&mut self, crnt_: &CrntMsrTick, estk: &mut ElapseStack, pbp: PartBasicPrm) {
+    fn chasing_play(&mut self, crnt_: &CrntTick, estk: &mut ElapseStack, pbp: PartBasicPrm) {
         // Phrase Loop の begin_cnct から追いかけ再生
         if let Some(phr_now) = self.crnt_phr() {
             let elapsed_msr = crnt_.msr - phr_now.begin_phr;
@@ -653,7 +653,7 @@ impl PhrLoopManager {
         msg
     }
     /// 現在の PhraseLoop の状態を返す
-    fn get_crnt_phr_phase(&self, crnt_: &CrntMsrTick) -> LoopPhase {
+    fn get_crnt_phr_phase(&self, crnt_: &CrntTick) -> LoopPhase {
         if let Some(phr) = self.crnt_phr() {
             return phr.crnt_phase(crnt_);
         }
@@ -662,7 +662,7 @@ impl PhrLoopManager {
     /// 現在動作中の instance とは違う PhrLoopWrapper を生成する(交互)
     fn gen_phr_alternately(
         &mut self,
-        crnt_: &CrntMsrTick,
+        crnt_: &CrntTick,
         estk: &mut ElapseStack,
         pbp: PartBasicPrm,
         replace_msr: Option<i32>, // 置き換える小節番号

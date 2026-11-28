@@ -4,7 +4,6 @@
 //  https://opensource.org/licenses/mit-license.php
 //
 use crate::common::lpnlib::*;
-use crate::elapse::tickgen::CrntMsrTick;
 
 pub const INDC_KEY: usize = 0;
 pub const INDC_BPM: usize = 1;
@@ -21,7 +20,7 @@ pub struct GuiEv {
     has_gui: bool,
     indicator: Vec<Option<String>>,
     graphic_ev: Vec<GraphicEv>,
-    crnt_msr: CrntMsrTick,
+    crnt_msr: MsrTick,
     numerator: i32,
     denomirator: i32,
     during_play: bool,
@@ -35,7 +34,7 @@ impl GuiEv {
             has_gui,
             indicator,
             graphic_ev: Vec::new(),
-            crnt_msr: CrntMsrTick::default(),
+            crnt_msr: MsrTick::default(),
             numerator: 4,
             denomirator: 4,
             during_play: false,
@@ -57,11 +56,11 @@ impl GuiEv {
     pub fn clear_graphic_ev(&mut self) {
         self.graphic_ev.clear();
     }
-    pub fn get_msr_tick(&self) -> CrntMsrTick {
+    pub fn get_msr_tick(&self) -> MsrTick {
         if self.during_play {
             self.crnt_msr
         } else {
-            CrntMsrTick::default()
+            MsrTick::default()
         }
     }
     pub fn set_indicator(&mut self, msg: UiMsg, key: String) {

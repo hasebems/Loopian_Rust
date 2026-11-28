@@ -15,7 +15,7 @@ use crate::common::lpnlib::*;
 use crate::elapse::elapse_base::*;
 use crate::elapse::elapse_note::*;
 use crate::elapse::stack_elapse::ElapseStack;
-use crate::elapse::tickgen::CrntMsrTick;
+use crate::elapse::tickgen::CrntTick;
 
 //*******************************************************************
 //          Phrase Loop Parameter
@@ -164,17 +164,12 @@ impl PhraseLoop {
         self.phrase_amp = amp.clamp(-16, 16);
         self.amp_transition = None;
     }
-    pub fn set_phrase_amp_until_tick(
-        &mut self,
-        target_amp: i16,
-        end_tick: i32,
-        crnt_: &CrntMsrTick,
-    ) {
+    pub fn set_phrase_amp_until_tick(&mut self, target_amp: i16, end_tick: i32, crnt_: &CrntTick) {
         let target_amp = target_amp.clamp(-16, 16);
         let end_tick = end_tick.clamp(0, self.whole_tick);
-        let crnt_tick = crnt_.tick.clamp(0, self.whole_tick);
+        let crnt_tick = crnt_.tick_in_msr.clamp(0, self.whole_tick);
 
-        if end_tick <= crnt_.tick {
+        if end_tick <= crnt_.tick_in_msr {
             self.set_phrase_amp_immediate(target_amp);
             return;
         }
@@ -187,10 +182,10 @@ impl PhraseLoop {
             target_amp,
         });
     }
-    fn apply_amp_transition(&mut self, crnt_: &CrntMsrTick) {
+    fn apply_amp_transition(&mut self, crnt_: &CrntTick) {
         if let Some(trans) = self.amp_transition {
             let span = (trans.end_tick - trans.start_tick).max(1);
-            let elapsed = crnt_.tick.clamp(trans.start_tick, trans.end_tick);
+            let elapsed = crnt_.tick_in_msr.clamp(trans.start_tick, trans.end_tick);
             let progress = elapsed - trans.start_tick;
             let diff = trans.target_amp as i32 - trans.start_amp as i32;
             let amp = trans.start_amp as i32 + (diff * progress) / span;
@@ -200,7 +195,7 @@ impl PhraseLoop {
             //    println!("|__ apply_amp_transition: new_amp: {}, elapsed_tick: {}", self.phrase_amp, crnt_.tick);
             //}
 
-            if (crnt_.tick >= trans.end_tick && trans.target_measure == crnt_.msr)
+            if (crnt_.tick_in_msr >= trans.end_tick && trans.target_measure == crnt_.msr)
                 || trans.target_measure < crnt_.msr
             {
                 self.phrase_amp = trans.target_amp;
@@ -211,7 +206,7 @@ impl PhraseLoop {
     }
     fn generate_event(
         &mut self,
-        crnt_: &CrntMsrTick,
+        crnt_: &CrntTick,
         estk: &mut ElapseStack,
         elapsed_tick: i32,
     ) -> i32 {
@@ -287,7 +282,7 @@ impl PhraseLoop {
     }
     fn note_on_at_the_same_time(
         &mut self,
-        crnt_: &CrntMsrTick,
+        crnt_: &CrntTick,
         estk: &mut ElapseStack,
         ev: &NoteListEvt,
         rt_tbl: (i16, i16),
@@ -340,7 +335,7 @@ impl PhraseLoop {
         // 次のイベント処理の準備
         self.flt.turnoff_floating();
     }
-    fn get_root_tbl(&mut self, estk: &mut ElapseStack, crnt_: &CrntMsrTick) -> (i16, i16) {
+    fn get_root_tbl(&mut self, estk: &mut ElapseStack, crnt_: &CrntTick) -> (i16, i16) {
         // ルートとテーブルを取得する
         let (mut root, mut ctbl) = (NO_ROOT, NO_TABLE);
         if let Some(pt) = estk.part(self.id.pid) {
@@ -352,7 +347,7 @@ impl PhraseLoop {
     }
     fn note_event(
         &mut self,
-        crnt_: &CrntMsrTick,
+        crnt_: &CrntTick,
         estk: &mut ElapseStack,
         nep: NoteEventPrm,
         //  trace: usize,
@@ -370,13 +365,14 @@ impl PhraseLoop {
         } else {
             self.gen_msr_tick(crnt_, self.next_tick_in_phrase)
         };
-        let mut evt_tick = CrntMsrTick {
+        let mut evt_tick = CrntTick {
             msr: ntk.0,
-            tick: ntk.1,
+            tick_in_msr: ntk.1,
             tick_for_onemsr: crnt_.tick_for_onemsr,
             ..Default::default()
         };
-        (evt_tick.msr, evt_tick.tick) = self.flt.disperse_tick(&evt_tick, estk.tg().get_bpm());
+        (evt_tick.msr, evt_tick.tick_in_msr) =
+            self.flt.disperse_tick(&evt_tick, estk.tg().get_bpm());
 
         //  Calculate Duration
         if crnt_ev.artic != DEFAULT_ARTIC {
@@ -460,7 +456,7 @@ impl PhraseLoop {
         }
         TrnsType::Com
     }
-    fn set_broken(&mut self, crnt_: &CrntMsrTick, mut ev: BrkPatternEvt, estk: &mut ElapseStack) {
+    fn set_broken(&mut self, crnt_: &CrntTick, mut ev: BrkPatternEvt, estk: &mut ElapseStack) {
         let tk = self.gen_msr_tick(crnt_, self.next_tick_in_phrase);
         while ev.tick >= crnt_.tick_for_onemsr as i16 {
             // pattern は１小節内で完結
@@ -477,7 +473,7 @@ impl PhraseLoop {
         );
         estk.add_elapse(Rc::clone(&ptn));
     }
-    fn set_cluster(&mut self, crnt_: &CrntMsrTick, mut ev: ClsPatternEvt, estk: &mut ElapseStack) {
+    fn set_cluster(&mut self, crnt_: &CrntTick, mut ev: ClsPatternEvt, estk: &mut ElapseStack) {
         let tk = self.gen_msr_tick(crnt_, self.next_tick_in_phrase);
         while ev.tick >= crnt_.tick_for_onemsr as i16 {
             // pattern は１小節内で完結
@@ -492,7 +488,7 @@ impl PhraseLoop {
             (
                 tk.0,
                 self.flt.just_crnt().msr,
-                self.flt.just_crnt().tick,
+                self.flt.just_crnt().tick_in_msr,
                 self.flt.just_crnt().tick_for_onemsr,
             ),
             (ev, &self.analys, self.artic_rate, self.phrase_amp),
@@ -559,7 +555,7 @@ impl Elapse for PhraseLoop {
         self.destroy()
     }
     /// 再生 msr/tick に達したらコールされる
-    fn process(&mut self, crnt_: &CrntMsrTick, estk: &mut ElapseStack) {
+    fn process(&mut self, crnt_: &CrntTick, estk: &mut ElapseStack) {
         if self.destroy {
             return;
         }
@@ -581,9 +577,9 @@ impl Elapse for PhraseLoop {
                 self.destroy = true;
             } else {
                 let (msr, tick) = self.gen_msr_tick(&ntcrnt_, self.next_tick_in_phrase);
-                let mt = CrntMsrTick {
+                let mt = CrntTick {
                     msr,
-                    tick,
+                    tick_in_msr: tick,
                     tick_for_onemsr: ntcrnt_.tick_for_onemsr,
                     ..Default::default()
                 };
@@ -595,11 +591,11 @@ impl Elapse for PhraseLoop {
                     //    rlcrnt_.msr, rlcrnt_.tick, crnt_.msr, crnt_.tick, ntcrnt_.msr, ntcrnt_.tick
                     //);
                     self.next_msr = rlcrnt_.msr;
-                    self.next_tick = rlcrnt_.tick;
+                    self.next_tick = rlcrnt_.tick_in_msr;
                 } else {
                     // FloatingTick の変換結果が None の場合は、現在の crnt_ をそのまま使用
                     self.next_msr = mt.msr;
-                    self.next_tick = mt.tick;
+                    self.next_tick = mt.tick_in_msr;
                 }
             }
         }
@@ -622,7 +618,7 @@ impl Loop for PhraseLoop {
         self.first_msr_num
     }
     /// Loopの途中から再生するための小節数を設定
-    fn set_forward(&mut self, crnt_: &CrntMsrTick, elapsed_msr: i32) {
+    fn set_forward(&mut self, crnt_: &CrntTick, elapsed_msr: i32) {
         let elapsed_tick = elapsed_msr * crnt_.tick_for_onemsr;
         let mut next_tick: i32;
         let mut trace: usize = self.play_counter;

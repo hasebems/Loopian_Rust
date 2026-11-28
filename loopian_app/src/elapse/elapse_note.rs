@@ -10,7 +10,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use super::stack_elapse::ElapseStack;
-use super::tickgen::CrntMsrTick;
+use super::tickgen::CrntTick;
 use super::{elapse_base::*, stack_elapse};
 use crate::common::lpnlib::*;
 use crate::common::txt_common::*;
@@ -39,7 +39,7 @@ pub struct NoteParam<'a> {
     ev: &'a NoteEvt,
     keynote: u8,
     _deb_txt: String,
-    evt_tick: CrntMsrTick, // イベントが発生する小節とTick {msr, tick, tick_for_onemsr, None}
+    evt_tick: CrntTick, // イベントが発生する小節とTick {msr, tick_in_msr, tick_for_onemsr, None}
     inst_part: InstPart,
     flow: bool,
 }
@@ -47,7 +47,7 @@ impl<'a> NoteParam<'a> {
     pub fn new(
         ev: &'a NoteEvt,
         _deb_txt: String,
-        prmset: (u8, CrntMsrTick, InstPart, bool), // (keynote,evt_tick,inst_part,flow)
+        prmset: (u8, CrntTick, InstPart, bool), // (keynote,evt_tick,inst_part,flow)
     ) -> Self {
         Self {
             ev,
@@ -149,7 +149,7 @@ impl<T: NoteType> GenericNote<T> {
             destroy: false,
             flow: prm.flow,
             next_msr: prm.evt_tick.msr,
-            next_tick: prm.evt_tick.tick,
+            next_tick: prm.evt_tick.tick_in_msr,
             tick_for_onemsr: prm.evt_tick.tick_for_onemsr,
             inst_part: prm.inst_part,
             _deb_txt: prm._deb_txt,
@@ -185,11 +185,11 @@ impl<T: NoteType> GenericNote<T> {
         (real_sec * bpm * 1920.0 / (60.0 * (meter.1 as f32))) as i32
     }
 
-    fn timing_reached(&self, crnt_: &CrntMsrTick) -> bool {
+    fn timing_reached(&self, crnt_: &CrntTick) -> bool {
         if let Some(itk) = crnt_.imaginary_tick {
             (crnt_.msr == self.next_msr && itk >= self.next_tick) || (crnt_.msr > self.next_msr)
         } else {
-            (crnt_.msr == self.next_msr && crnt_.tick >= self.next_tick)
+            (crnt_.msr == self.next_msr && crnt_.tick_in_msr >= self.next_tick)
                 || (crnt_.msr > self.next_msr)
         }
     }
@@ -282,7 +282,7 @@ impl<T: NoteType> Elapse for GenericNote<T> {
         self.destroy = true;
     }
     /// 再生処理 msr/tick に達したらコールされる
-    fn process(&mut self, crnt_: &CrntMsrTick, estk: &mut ElapseStack) {
+    fn process(&mut self, crnt_: &CrntTick, estk: &mut ElapseStack) {
         if self.timing_reached(crnt_) {
             if !self.noteon_started {
                 // midi note on

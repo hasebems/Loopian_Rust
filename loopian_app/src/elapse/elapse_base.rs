@@ -4,7 +4,7 @@
 //  https://opensource.org/licenses/mit-license.php
 //
 use super::stack_elapse::ElapseStack;
-use super::tickgen::CrntMsrTick;
+use super::tickgen::CrntTick;
 
 // Timing Priority(pri) 数値が小さいほど優先度が高い（同じtickなら先に再生される）
 pub const _PRI_NONE: u32 = 1000;
@@ -58,7 +58,7 @@ pub trait Elapse {
     /// 再生データを消去
     fn clear(&mut self, estk: &mut ElapseStack);
     /// 再生 msr/tick に達したらコールされる
-    fn process(&mut self, crnt_: &CrntMsrTick, estk: &mut ElapseStack);
+    fn process(&mut self, crnt_: &CrntTick, estk: &mut ElapseStack);
     /// 特定 elapse に message を送る
     #[allow(dead_code)]
     fn rcv_sp(&mut self, msg: ElapseMsg, msg_data: u8);
@@ -73,14 +73,14 @@ pub trait Loop: Elapse {
     fn destroy(&self) -> bool;
     fn set_destroy(&mut self);
     fn first_msr_num(&self) -> i32;
-    fn calc_serial_tick(&self, crnt_: &CrntMsrTick) -> i32 {
-        (crnt_.msr - self.first_msr_num()) * crnt_.tick_for_onemsr + crnt_.tick
+    fn calc_serial_tick(&self, crnt_: &CrntTick) -> i32 {
+        (crnt_.msr - self.first_msr_num()) * crnt_.tick_for_onemsr + crnt_.tick_in_msr
     }
-    fn gen_msr_tick(&self, crnt_: &CrntMsrTick, srtick: i32) -> (i32, i32) {
+    fn gen_msr_tick(&self, crnt_: &CrntTick, srtick: i32) -> (i32, i32) {
         let tick = srtick % crnt_.tick_for_onemsr;
         let msr = self.first_msr_num() + srtick / crnt_.tick_for_onemsr;
         (msr, tick)
     }
     /// Loopの途中から再生するための小節数を設定
-    fn set_forward(&mut self, crnt_: &CrntMsrTick, elapsed_msr: i32);
+    fn set_forward(&mut self, crnt_: &CrntTick, elapsed_msr: i32);
 }

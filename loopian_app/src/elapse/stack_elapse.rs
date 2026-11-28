@@ -17,7 +17,7 @@ use super::elapse_base::*;
 use super::elapse_flow::Flow;
 use super::elapse_part::Part;
 use super::elapse_pedal::PedalPart;
-use super::tickgen::{CrntMsrTick, RitType, TickGen};
+use super::tickgen::{CrntTick, RitType, TickGen};
 use crate::common::lpnlib::{ElpsMsg::*, *};
 use crate::elapse_loop::elapse_loop_phr::PhraseLoop;
 use crate::midi::midirx::MidiRxThread;
@@ -44,7 +44,7 @@ pub struct ElapseStack {
     mdx: MidiTx,
 
     crnt_time: Instant,
-    last_msr_tick: CrntMsrTick,
+    last_crnt_tick: CrntTick,
     bpm_stock: i16,
     beat_stock: Meter,
     fine_stock: Option<FineType>,
@@ -132,7 +132,7 @@ impl ElapseStack {
             tx_ctrl,
             mdx: c,
             crnt_time: Instant::now(),
-            last_msr_tick: CrntMsrTick::new(),
+            last_crnt_tick: CrntTick::new(),
             bpm_stock: DEFAULT_BPM,
             beat_stock: Meter(4, 4),
             fine_stock: None,
@@ -241,16 +241,16 @@ impl ElapseStack {
         if !self.during_play {
             return Self::MAX_WAIT;
         }
-        let crnt_ = self.tg.get_crnt_msr_tick();
+        let crnt_ = self.tg.get_crnt_tick();
         if crnt_.imaginary_tick.is_some() {
             // fermata 中は tick と時間の関係が変わるため休まない
             return Duration::ZERO;
         }
         let (tick_for_onemsr, tick_for_beat) = self.tg.get_beat_tick();
-        let crnt_tick = crnt_.msr as i64 * tick_for_onemsr as i64 + crnt_.tick as i64;
+        let crnt_tick = crnt_.msr as i64 * tick_for_onemsr as i64 + crnt_.tick_in_msr as i64;
 
         // 次の拍頭（拍頭・小節頭の処理があるため）
-        let mut ticks_to_next = (tick_for_beat - crnt_.tick % tick_for_beat) as i64;
+        let mut ticks_to_next = (tick_for_beat - crnt_.tick_in_msr % tick_for_beat) as i64;
         // 各 Elapse Obj. の次のイベント
         for elps in self.elapse_vec.iter() {
             let (msr, tick, _floating) = elps.borrow().next();
@@ -280,14 +280,14 @@ impl ElapseStack {
         }
 
         //  新tick計算
-        let mut crnt_ = CrntMsrTick::new();
+        let mut crnt_ = CrntTick::new();
         let mut beattop_ev: bool = false;
         if self.during_play {
             //  再生中ならば、現在の tick を更新
             let (msrtop, beattop, beatnum) = self.tg.gen_tick(self.crnt_time);
             beattop_ev = beattop;
-            crnt_ = self.tg.get_crnt_msr_tick();
-            self.last_msr_tick = crnt_;
+            crnt_ = self.tg.get_crnt_tick();
+            self.last_crnt_tick = crnt_;
             // 小節先頭、Beat 先頭の処理
             if msrtop {
                 if let Some(fine_type) = self.fine_stock {
@@ -329,7 +329,7 @@ impl ElapseStack {
         // play 中でなければ return
         false
     }
-    fn analyze_fine_msrtop(&mut self, fine_type: FineType, crnt_: &mut CrntMsrTick) {
+    fn analyze_fine_msrtop(&mut self, fine_type: FineType, crnt_: &mut CrntTick) {
         match fine_type {
             FineType::NextBar | FineType::WaitFor2Bar => {
                 self.stop();
@@ -357,7 +357,7 @@ impl ElapseStack {
             }
         }
     }
-    fn measure_top(&mut self, crnt_: &mut CrntMsrTick) {
+    fn measure_top(&mut self, crnt_: &mut CrntTick) {
         // デバッグ用表示
         println!(
             "<New measure! in stack_elapse> Msr: {} Max Debcnt: {}/{} Time: {:?}",
@@ -376,12 +376,12 @@ impl ElapseStack {
             let tick_for_onemsr =
                 (DEFAULT_TICK_FOR_ONE_MEASURE / self.beat_stock.1) * self.beat_stock.0;
             self.tg.change_beat_event(tick_for_onemsr, self.beat_stock);
-            *crnt_ = self.tg.get_crnt_msr_tick(); //再設定
+            *crnt_ = self.tg.get_crnt_tick(); //再設定
         }
         // for GUI(8indicator)
         self.update_gui_at_msrtop();
     }
-    fn play_elapse(&mut self, crnt_: &CrntMsrTick) {
+    fn play_elapse(&mut self, crnt_: &CrntTick) {
         // すべての Elapse Obj. のうち、現在の measure/tick より前のイベントを持つものを処理する
         let mut debcnt = 0;
         while let Some(felps) = self.pick_up_first(crnt_) {
@@ -392,7 +392,7 @@ impl ElapseStack {
                 let mt = felps.borrow().next();
                 println!(
                     "<{:>02}:{:>04}> pid: {:?}, sid: {:?}, type: {:?}, nmsr: {:?}, ntick: {:?}",
-                    crnt_.msr, crnt_.tick, et.pid, et.sid, et.elps_type, mt.0, mt.1
+                    crnt_.msr, crnt_.tick_in_msr, et.pid, et.sid, et.elps_type, mt.0, mt.1
                 );
             }
             felps.borrow_mut().process(crnt_, self);
@@ -475,7 +475,7 @@ impl ElapseStack {
             self.reconnect();
         }
     }
-    fn midi_chord_out(&mut self, crnt_: &CrntMsrTick) {
+    fn midi_chord_out(&mut self, crnt_: &CrntTick) {
         // Flow Part の和音を MIDI OUT する
         let mut keynote = 0;
         if let Some(fl) = self.piano_part[FLOW_PART].borrow_mut().get_flow() {
@@ -499,7 +499,7 @@ impl ElapseStack {
             println!("Something happened on MPSC To MIDIRx! {}", e);
         }
     }
-    fn check_rcv_midi(&mut self, crnt_: &CrntMsrTick) {
+    fn check_rcv_midi(&mut self, crnt_: &CrntTick) {
         match self.rx_hndr.try_recv() {
             Ok(rxmsg) => {
                 if let MIDIRx(sts, nt, vel, extra) = rxmsg {
@@ -510,7 +510,7 @@ impl ElapseStack {
             Err(TryRecvError::Empty) => {}
         }
     }
-    fn rcv_midi_msg(&mut self, crnt_: &CrntMsrTick, sts: u8, nt: u8, vel: u8, ex: u8) {
+    fn rcv_midi_msg(&mut self, crnt_: &CrntTick, sts: u8, nt: u8, vel: u8, ex: u8) {
         if sts & 0x0f == 0x0a {
             // 0a ch <from another loopian>
             if !self.during_play {
@@ -559,7 +559,7 @@ impl ElapseStack {
         self.during_play = true;
         self.tg.start(self.crnt_time, self.bpm_stock, resume);
         let start_msr = if resume {
-            self.tg.get_crnt_msr_tick().msr
+            self.tg.get_crnt_tick().msr
         } else {
             0
         };
@@ -578,7 +578,7 @@ impl ElapseStack {
             return;
         }
         self.during_play = false;
-        self.last_msr_tick = CrntMsrTick::reset(self.last_msr_tick.tick_for_onemsr);
+        self.last_crnt_tick = CrntTick::reset(self.last_crnt_tick.tick_for_onemsr);
         let stop_vec = self.elapse_vec.to_vec();
         for elps in stop_vec.iter() {
             elps.borrow_mut().stop(self);
@@ -620,7 +620,7 @@ impl ElapseStack {
     fn call_sync(&mut self, min: usize, max: usize) {
         for i in min..=max {
             let part = self.piano_part[i].clone();
-            let crnt_ = self.last_msr_tick;
+            let crnt_ = self.last_crnt_tick;
             part.borrow_mut().set_sync(&crnt_, self);
         }
     }
@@ -742,13 +742,13 @@ impl ElapseStack {
         self.sync(MsgSync::All);
         if !self.during_play {
             let tick_for_onemsr = (DEFAULT_TICK_FOR_ONE_MEASURE / msg[1] as i32) * msg[0] as i32;
-            self.last_msr_tick.tick_for_onemsr = tick_for_onemsr;
+            self.last_crnt_tick.tick_for_onemsr = tick_for_onemsr;
             self.tg.change_beat_event(tick_for_onemsr, self.beat_stock);
         }
     }
     fn phrase(&mut self, part_num: i16, evts: PhrData) {
         println!("Received Phrase Message! Part: {}", part_num);
-        let crnt_ = self.last_msr_tick;
+        let crnt_ = self.last_crnt_tick;
         if (0..MAX_KBD_PART).contains(&(part_num as usize)) {
             let pt = self.piano_part[part_num as usize].clone();
             pt.borrow_mut().rcv_phr_msg(evts, &crnt_, self);
@@ -798,7 +798,7 @@ impl ElapseStack {
     //*******************************************************************
     //      Pick out playable
     //*******************************************************************
-    fn pick_up_first(&self, crnt_: &CrntMsrTick) -> Option<Rc<RefCell<dyn Elapse>>> {
+    fn pick_up_first(&self, crnt_: &CrntTick) -> Option<Rc<RefCell<dyn Elapse>>> {
         let mut first: Option<Rc<RefCell<dyn Elapse>>> = None;
         for elps in self.elapse_vec.iter() {
             let (msr, tick, floating) = elps.borrow().next();
@@ -822,8 +822,8 @@ impl ElapseStack {
         first
     }
     /// 再生タイミングを超えたら true を返す
-    fn timing_condition(crnt_: &CrntMsrTick, msr: i32, tick: i32, floating: bool) -> bool {
-        let normal = (msr < crnt_.msr) || (msr == crnt_.msr && tick <= crnt_.tick);
+    fn timing_condition(crnt_: &CrntTick, msr: i32, tick: i32, floating: bool) -> bool {
+        let normal = (msr < crnt_.msr) || (msr == crnt_.msr && tick <= crnt_.tick_in_msr);
         if let Some(itick) = crnt_.imaginary_tick {
             if floating {
                 (msr < crnt_.msr) || (msr == crnt_.msr && tick <= itick)
@@ -862,7 +862,7 @@ impl ElapseStack {
             let (m, b, t, _c) = self.tg.get_tick();
             self.send_msg_to_ui(UiMsg::TickUi(self.during_play, m, b, t));
             // part
-            let crnt_ = self.tg.get_crnt_msr_tick();
+            let crnt_ = self.tg.get_crnt_tick();
             for i in 0..(MAX_KBD_PART + MAX_VIOLIN_PART) {
                 let part_ui = if i < MAX_KBD_PART {
                     self.piano_part[i].borrow_mut().gen_part_indicator(&crnt_)

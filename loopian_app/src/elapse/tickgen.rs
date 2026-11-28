@@ -10,27 +10,27 @@ use std::time::{Duration, Instant};
 //          Current Tick Struct
 //*******************************************************************
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub struct CrntMsrTick {
+pub struct CrntTick {
     pub msr: i32,
-    pub tick: i32,
+    pub tick_in_msr: i32,
     pub tick_for_onemsr: i32,
     pub imaginary_tick: Option<i32>, // Fermata の時に進む tick (実際には進まない)
 }
-impl Default for CrntMsrTick {
+impl Default for CrntTick {
     fn default() -> Self {
         Self {
             msr: 0,
-            tick: 0,
+            tick_in_msr: 0,
             tick_for_onemsr: DEFAULT_TICK_FOR_ONE_MEASURE,
             imaginary_tick: None,
         }
     }
 }
-impl CrntMsrTick {
+impl CrntTick {
     pub fn new() -> Self {
         Self {
             msr: NO_DATA, // not during_play
-            tick: 0,
+            tick_in_msr: 0,
             tick_for_onemsr: DEFAULT_TICK_FOR_ONE_MEASURE,
             imaginary_tick: None,
         }
@@ -38,7 +38,7 @@ impl CrntMsrTick {
     pub fn reset(tick_for_onemsr: i32) -> Self {
         Self {
             msr: NO_DATA, // not during_play
-            tick: 0,
+            tick_in_msr: 0,
             tick_for_onemsr,
             imaginary_tick: None,
         }
@@ -46,19 +46,19 @@ impl CrntMsrTick {
     pub fn set(msr: i32) -> Self {
         Self {
             msr,
-            tick: 0,
+            tick_in_msr: 0,
             tick_for_onemsr: DEFAULT_TICK_FOR_ONE_MEASURE,
             imaginary_tick: None,
         }
     }
-    pub fn _is_older_than(&self, other: &CrntMsrTick) -> bool {
-        self.msr < other.msr || (self.msr == other.msr && self.tick < other.tick)
+    pub fn _is_older_than(&self, other: &CrntTick) -> bool {
+        self.msr < other.msr || (self.msr == other.msr && self.tick_in_msr < other.tick_in_msr)
     }
-    pub fn _is_same_or_older_than(&self, other: &CrntMsrTick) -> bool {
-        self.msr <= other.msr || (self.msr == other.msr && self.tick <= other.tick)
+    pub fn _is_same_or_older_than(&self, other: &CrntTick) -> bool {
+        self.msr <= other.msr || (self.msr == other.msr && self.tick_in_msr <= other.tick_in_msr)
     }
-    pub fn _is_same_as(&self, other: &CrntMsrTick) -> bool {
-        self.msr == other.msr && self.tick == other.tick
+    pub fn _is_same_as(&self, other: &CrntTick) -> bool {
+        self.msr == other.msr && self.tick_in_msr == other.tick_in_msr
     }
 }
 
@@ -96,7 +96,7 @@ pub struct TickGen {
     rit_pending: bool, // rit. 開始準備中
     during_rit: bool,
     prm: RitPrm,
-    start_mt: CrntMsrTick,
+    start_mt: CrntTick,
     ritgen: Box<dyn Rit>,
 
     during_fermata: bool, // fermata で止まっている状態
@@ -134,7 +134,7 @@ impl TickGen {
             rit_pending: false,
             during_rit: false,
             prm: RitPrm::default(),
-            start_mt: CrntMsrTick::default(),
+            start_mt: CrntTick::default(),
             ritgen: rit,
             during_fermata: false,
             fermata_tps: 0,
@@ -240,19 +240,19 @@ impl TickGen {
         };
         (new_msr, new_beat, beat_num)
     }
-    pub fn get_crnt_msr_tick(&self) -> CrntMsrTick {
+    pub fn get_crnt_tick(&self) -> CrntTick {
         let msr = if self.crnt_msr < 0 { 0 } else { self.crnt_msr }; // 0以上の値にする
         if self.during_fermata {
-            CrntMsrTick {
+            CrntTick {
                 msr,
-                tick: self.crnt_tick_inmsr,
+                tick_in_msr: self.crnt_tick_inmsr,
                 tick_for_onemsr: self.tick_for_onemsr,
                 imaginary_tick: Some(self.fermata_tick_inmsr),
             }
         } else {
-            CrntMsrTick {
+            CrntTick {
                 msr,
-                tick: self.crnt_tick_inmsr,
+                tick_in_msr: self.crnt_tick_inmsr,
                 tick_for_onemsr: self.tick_for_onemsr,
                 ..Default::default()
             }
@@ -363,7 +363,7 @@ impl TickGen {
         };
         self.rit_pending = true;
         self.during_rit = false;
-        let crnt = self.get_crnt_msr_tick();
+        let crnt = self.get_crnt_tick();
         self.start_mt = self.quantize_tick(crnt, self.meter.1);
         self.bpm_stock = target_bpm;
     }
@@ -391,7 +391,7 @@ impl TickGen {
             self.bpm_start_time = self.crnt_time;
             self.bpm_start_tick = self.crnt_tick_inmsr;
             self.prm = RitPrm::default();
-            self.start_mt = CrntMsrTick::default();
+            self.start_mt = CrntTick::default();
             if self.bpm_stock == 0 {
                 // start fermata
                 self.start_fermata();
@@ -412,20 +412,21 @@ impl TickGen {
             self.get_real_bpm()
         );
     }
-    fn is_over(&self, tgt: CrntMsrTick) -> bool {
-        self.crnt_msr > tgt.msr || (self.crnt_msr == tgt.msr && self.crnt_tick_inmsr >= tgt.tick)
+    fn is_over(&self, tgt: CrntTick) -> bool {
+        self.crnt_msr > tgt.msr
+            || (self.crnt_msr == tgt.msr && self.crnt_tick_inmsr >= tgt.tick_in_msr)
     }
-    fn quantize_tick(&self, crnt: CrntMsrTick, denominator: i32) -> CrntMsrTick {
+    fn quantize_tick(&self, crnt: CrntTick, denominator: i32) -> CrntTick {
         let tick_for_beat = DEFAULT_TICK_FOR_ONE_MEASURE / denominator;
         let mut msr = crnt.msr;
-        let mut tick = ((crnt.tick / tick_for_beat) + 1) * tick_for_beat;
+        let mut tick = ((crnt.tick_in_msr / tick_for_beat) + 1) * tick_for_beat;
         if tick >= crnt.tick_for_onemsr {
             msr += 1;
             tick = 0;
         }
-        CrntMsrTick {
+        CrntTick {
             msr,
-            tick,
+            tick_in_msr: tick,
             tick_for_onemsr: self.tick_for_onemsr,
             ..Default::default()
         }

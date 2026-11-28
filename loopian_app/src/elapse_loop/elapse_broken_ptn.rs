@@ -14,7 +14,7 @@ use crate::elapse::elapse_base::*;
 use crate::elapse::elapse_note::create_note;
 use crate::elapse::elapse_note::*;
 use crate::elapse::stack_elapse::ElapseStack;
-use crate::elapse::tickgen::CrntMsrTick;
+use crate::elapse::tickgen::CrntTick;
 
 //*******************************************************************
 //          Dynamic Pattern Struct
@@ -100,7 +100,7 @@ impl BrokenPattern {
             next_tick: 0,
         }))
     }
-    fn generate_event(&mut self, crnt_: &CrntMsrTick, estk: &mut ElapseStack) -> i32 {
+    fn generate_event(&mut self, crnt_: &CrntTick, estk: &mut ElapseStack) -> i32 {
         if let Some(pt) = estk.part(self.part) {
             // 対応する Part が存在する場合
             let mut pt_borrowed = pt.borrow_mut();
@@ -117,7 +117,7 @@ impl BrokenPattern {
         }
         self.recalc_next_tick(crnt_)
     }
-    fn recalc_next_tick(&mut self, crnt_: &CrntMsrTick) -> i32 {
+    fn recalc_next_tick(&mut self, crnt_: &CrntTick) -> i32 {
         // 次の Tick を計算する
         let next_tick = self.next_tick + self.ptn_each_dur;
         if next_tick >= crnt_.tick_for_onemsr || next_tick >= self.whole_tick {
@@ -126,7 +126,7 @@ impl BrokenPattern {
             next_tick
         }
     }
-    fn gen_each_note(&mut self, crnt_: &CrntMsrTick, estk: &mut ElapseStack, root: i16, tbl: i16) {
+    fn gen_each_note(&mut self, crnt_: &CrntTick, estk: &mut ElapseStack, root: i16, tbl: i16) {
         let (tblptr_cow, _take_upper) = txt2seq_cmps::get_table(tbl as usize);
         let tblptr: &[i16] = tblptr_cow.as_ref();
         self.ptn_amp.auto_amp = self.calc_dynamic_amp(
@@ -239,13 +239,14 @@ impl BrokenPattern {
             crnt_ev.dur = ((old * self.artic_rate) / 100) as i16;
         }
 
-        let mut evt_tick = CrntMsrTick {
+        let mut evt_tick = CrntTick {
             msr: self.first_msr_num,
-            tick: self.ptn_tick + self.ptn_each_dur * (self.play_counter as i32),
+            tick_in_msr: self.ptn_tick + self.ptn_each_dur * (self.play_counter as i32),
             tick_for_onemsr: estk.tg().get_beat_tick().0,
             ..Default::default()
         };
-        (evt_tick.msr, evt_tick.tick) = self.flt.disperse_tick(&evt_tick, estk.tg().get_bpm());
+        (evt_tick.msr, evt_tick.tick_in_msr) =
+            self.flt.disperse_tick(&evt_tick, estk.tg().get_bpm());
         let nt = create_note(
             self.inst_part,
             self.play_counter as u32, //  read pointer
@@ -297,15 +298,15 @@ impl Elapse for BrokenPattern {
         self.destroy
     }
     /// 再生 msr/tick に達したらコールされる
-    fn process(&mut self, crnt_: &CrntMsrTick, estk: &mut ElapseStack) {
+    fn process(&mut self, crnt_: &CrntTick, estk: &mut ElapseStack) {
         if self.destroy {
             return;
         }
 
-        if crnt_.msr > self.next_msr || crnt_.tick >= self.whole_tick + self.ptn_tick {
+        if crnt_.msr > self.next_msr || crnt_.tick_in_msr >= self.whole_tick + self.ptn_tick {
             self.next_msr = FULL;
             self.destroy = true;
-        } else if crnt_.tick >= self.next_tick {
+        } else if crnt_.tick_in_msr >= self.next_tick {
             let next_tick = self.generate_event(crnt_, estk);
             if next_tick == END_OF_DATA {
                 self.next_msr = FULL;

@@ -6,7 +6,6 @@
 use super::lpn_file::*;
 use crate::common::lpnlib::*;
 use crate::common::txt_common::*;
-use crate::elapse::tickgen::CrntMsrTick;
 use std::fs;
 //*******************************************************************
 //      LoadBuffer Struct
@@ -168,7 +167,7 @@ impl LoadBuffer {
     }
     /// ファイル内で !msr() を使ったデータにおいて、
     /// 指定された小節数から次の !msr() までのデータを返す
-    pub fn get_from_msr_to_next(&self, mt: CrntMsrTick) -> (Vec<String>, Option<CrntMsrTick>) {
+    pub fn get_from_msr_to_next(&self, mt: MsrTick) -> (Vec<String>, Option<MsrTick>) {
         let mut txt_this_time: Vec<String> = Vec::new();
         let mut idx: usize = 0;
         let start_msr: usize = mt.msr as usize;
@@ -195,11 +194,10 @@ impl LoadBuffer {
                 let msr = extract_number_from_parentheses(ctxt).unwrap_or(0);
                 return (
                     txt_this_time,
-                    Some(CrntMsrTick {
+                    Some(MsrTick {
                         msr: msr.try_into().unwrap_or(0),
                         tick: 0,
                         tick_for_onemsr: 0,
-                        ..Default::default()
                     }),
                 );
             } else if blk_starts(ctxt) {
@@ -217,17 +215,16 @@ impl LoadBuffer {
         // 最後まで行った場合
         (
             txt_this_time,
-            Some(CrntMsrTick {
+            Some(MsrTick {
                 msr: LAST,
                 tick: 0,
                 tick_for_onemsr: 0,
-                ..Default::default()
             }),
         )
     }
     /// ファイル内で !msr() を使ったデータにおいて、
     /// 最初から、指定された小節後最初の !msr() までのデータを返す
-    pub fn get_from_0_to_mt(&self, mt: CrntMsrTick) -> (Vec<String>, Option<CrntMsrTick>) {
+    pub fn get_from_0_to_mt(&self, mt: MsrTick) -> (Vec<String>, Option<MsrTick>) {
         let mut txt_this_time: Vec<String> = Vec::new();
         let mut next_msr_tick = None;
         let msr_exists = |ctxt: &str| ctxt.len() > 5 && ctxt[0..5] == *"!msr(";
@@ -241,11 +238,10 @@ impl LoadBuffer {
                     if let Some(msr) = extract_number_from_parentheses(ctxt)
                         && msr >= crnt_msr
                     {
-                        next_msr_tick = Some(CrntMsrTick {
+                        next_msr_tick = Some(MsrTick {
                             msr: (msr as i32),
                             tick: 0,
                             tick_for_onemsr: 0,
-                            ..Default::default()
                         });
                         break;
                     }
@@ -256,18 +252,17 @@ impl LoadBuffer {
         }
         if next_msr_tick.is_none() {
             // 0小節目からの再生
-            next_msr_tick = Some(CrntMsrTick {
+            next_msr_tick = Some(MsrTick {
                 msr: LAST,
                 tick: 0,
                 tick_for_onemsr: 0,
-                ..Default::default()
             });
         }
         (txt_this_time, next_msr_tick)
     }
     /// ファイル内で !msr() を使ったデータにおいて、
     /// 指定された小節に !msr() があれば、そのデータを返す
-    pub fn get_from_msr(&self, mt: CrntMsrTick) -> (Vec<String>, Option<CrntMsrTick>) {
+    pub fn get_from_msr(&self, mt: MsrTick) -> (Vec<String>, Option<MsrTick>) {
         let mut txt_this_time: Vec<String> = Vec::new();
         let mut next_msr_tick = None;
         let msr_exists = |ctxt: &str| ctxt.len() > 5 && ctxt[0..5] == *"!msr(";
@@ -284,11 +279,10 @@ impl LoadBuffer {
                             sw = true;
                         } else if sw {
                             // すでに !msr() が見つかっているので、ここで終了
-                            next_msr_tick = Some(CrntMsrTick {
+                            next_msr_tick = Some(MsrTick {
                                 msr: (msr as i32),
                                 tick: 0,
                                 tick_for_onemsr: 0,
-                                ..Default::default()
                             });
                             break;
                         }

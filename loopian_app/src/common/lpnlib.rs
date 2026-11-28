@@ -35,6 +35,27 @@ pub const AMP_DIMINUENDO_COND: i16 = -3; // dyn(>p) - conditional diminuendo
 pub const MAX_PATTERN_NUM: u8 = 16; // Max Pattern Number
 
 //*******************************************************************
+//          小節と小節内 tick
+//*******************************************************************
+/// メインスレッド側（UI 表示、ファイルの自動ロード）で使う、小節単位の位置。
+/// 演奏スレッドの「現在」は elapse::tickgen::CrntTick を使う
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct MsrTick {
+    pub msr: i32,
+    pub tick: i32, // 小節内 tick
+    pub tick_for_onemsr: i32,
+}
+impl Default for MsrTick {
+    fn default() -> Self {
+        Self {
+            msr: 0,
+            tick: 0,
+            tick_for_onemsr: DEFAULT_TICK_FOR_ONE_MEASURE,
+        }
+    }
+}
+
+//*******************************************************************
 //          part count
 //*******************************************************************
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]

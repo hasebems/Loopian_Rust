@@ -6,7 +6,6 @@
 use super::load::*;
 use crate::common::lpnlib::*;
 use crate::common::txt_common::*;
-use crate::elapse::tickgen::CrntMsrTick;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionCmdType {
@@ -80,8 +79,8 @@ enum AutoLoadState {
 }
 
 pub struct LoadSession {
-    next_msr_tick: Option<CrntMsrTick>,
-    auto_load_buffer: (Vec<String>, Option<CrntMsrTick>),
+    next_msr_tick: Option<MsrTick>,
+    auto_load_buffer: (Vec<String>, Option<MsrTick>),
     auto_load_state: AutoLoadState,
     load_buffer: LoadBuffer,
 }
@@ -121,9 +120,7 @@ impl LoadSession {
                     }
                 } else {
                     self.clear();
-                    let loaded = self
-                        .load_buffer
-                        .get_from_msr_to_next(CrntMsrTick::default());
+                    let loaded = self.load_buffer.get_from_msr_to_next(MsrTick::default());
                     self.next_msr_tick = loaded.1;
                     LoadFileResult::Loaded {
                         file_name,
@@ -144,9 +141,7 @@ impl LoadSession {
     pub fn prepare_play_from_top(&mut self) -> Option<SessionDispatch> {
         if self.has_file_name() {
             self.reset_runtime_state();
-            let loaded = self
-                .load_buffer
-                .get_from_msr_to_next(CrntMsrTick::default());
+            let loaded = self.load_buffer.get_from_msr_to_next(MsrTick::default());
             self.next_msr_tick = loaded.1;
             Some(SessionDispatch {
                 cmd_type: SessionCmdType::Any,
@@ -158,7 +153,7 @@ impl LoadSession {
         }
     }
     pub fn load_by_msr(&mut self, msr: usize) -> LoadByMsrResult {
-        let mt = CrntMsrTick {
+        let mt = MsrTick {
             msr: msr as i32,
             ..Default::default()
         };
@@ -196,7 +191,7 @@ impl LoadSession {
             set_measure,
         }
     }
-    pub fn poll_auto_load(&mut self, crnt: CrntMsrTick, rest_tick: i32) -> Option<SessionDispatch> {
+    pub fn poll_auto_load(&mut self, crnt: MsrTick, rest_tick: i32) -> Option<SessionDispatch> {
         if let Some(next_mt) = self.next_msr_tick
             && next_mt.msr != LAST
             && next_mt.msr > 0

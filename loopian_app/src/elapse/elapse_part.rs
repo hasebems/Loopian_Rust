@@ -9,7 +9,7 @@ use std::rc::Rc;
 use super::elapse_base::*;
 use super::elapse_flow::Flow;
 use super::stack_elapse::ElapseStack;
-use super::tickgen::CrntMsrTick;
+use super::tickgen::CrntTick;
 use crate::common::lpnlib::*;
 use crate::elapse_loop::cmps_map::*;
 use crate::elapse_loop::elapse_loop_phr::*;
@@ -74,7 +74,7 @@ impl Part {
         }
         self.pm.set_keynote_stock(knt);
     }
-    pub fn rcv_phr_msg(&mut self, msg: PhrData, crnt_: &CrntMsrTick, estk_: &mut ElapseStack) {
+    pub fn rcv_phr_msg(&mut self, msg: PhrData, crnt_: &CrntTick, estk_: &mut ElapseStack) {
         let pbp = PartBasicPrm {
             part_num: self.id.sid,
             keynote: self.keynote,
@@ -102,7 +102,7 @@ impl Part {
         self.pm.set_turnnote(tn);
     }
     /// sync command 発行時にコールされる
-    pub fn set_sync(&mut self, crnt_: &CrntMsrTick, estk_: &mut ElapseStack) {
+    pub fn set_sync(&mut self, crnt_: &CrntTick, estk_: &mut ElapseStack) {
         self.cm.state_reserve = true;
         self.sync_next_msr_flag = true; // sync command 発行時は true
         self.pm.sync(
@@ -115,7 +115,7 @@ impl Part {
             },
         );
     }
-    pub fn gen_part_indicator(&mut self, crnt_: &CrntMsrTick) -> PartUi {
+    pub fn gen_part_indicator(&mut self, crnt_: &CrntTick) -> PartUi {
         let mut exist = true;
         let mut flow = false;
         let mut chord_name = "".to_string();
@@ -155,7 +155,7 @@ impl Part {
         }
     }
     /// Phrase Variation があるか確認し、あれば予約する
-    fn check_variation(&mut self, crnt_: &CrntMsrTick) {
+    fn check_variation(&mut self, crnt_: &CrntTick) {
         let vari_num = self.get_cmps_med().get_vari_num(crnt_) as usize;
         self.pm.reserve_vari(vari_num);
     }
@@ -194,7 +194,7 @@ impl Elapse for Part {
         self.cm = CmpsLoopMediator::new();
     }
     /// 再生 msr/tick に達したらコールされる
-    fn process(&mut self, crnt_: &CrntMsrTick, estk: &mut ElapseStack) {
+    fn process(&mut self, crnt_: &CrntTick, estk: &mut ElapseStack) {
         let pbp = PartBasicPrm {
             part_num: self.id.sid,
             keynote: self.keynote,

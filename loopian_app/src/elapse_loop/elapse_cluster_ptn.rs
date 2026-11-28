@@ -12,7 +12,7 @@ use crate::common::lpnlib::*;
 use crate::elapse::elapse_base::*;
 use crate::elapse::elapse_note::*;
 use crate::elapse::stack_elapse::ElapseStack;
-use crate::elapse::tickgen::CrntMsrTick;
+use crate::elapse::tickgen::CrntTick;
 use crate::elapse_loop::floating_tick::FloatingTick;
 
 //*******************************************************************
@@ -73,15 +73,15 @@ impl ClusterPattern {
         let floating = ptn.arpeggio > 0;
         let mut flt = FloatingTick::new(floating);
         flt.set_crnt(
-            &CrntMsrTick {
+            &CrntTick {
                 msr: mst.1,
-                tick: mst.2,
+                tick_in_msr: mst.2,
                 tick_for_onemsr: mst.3,
                 ..Default::default()
             },
-            &CrntMsrTick {
+            &CrntTick {
                 msr: mst.0,
-                tick: 0,
+                tick_in_msr: 0,
                 tick_for_onemsr: mst.3,
                 ..Default::default()
             },
@@ -128,7 +128,7 @@ impl ClusterPattern {
             next_tick: mst.2,
         }))
     }
-    fn generate_event(&mut self, crnt_: &CrntMsrTick, estk: &mut ElapseStack) -> i32 {
+    fn generate_event(&mut self, crnt_: &CrntTick, estk: &mut ElapseStack) -> i32 {
         if let Some(pt) = estk.part(self.part) {
             let mut pt_borrowed = pt.borrow_mut();
             let cmp_med = pt_borrowed.get_cmps_med();
@@ -151,7 +151,7 @@ impl ClusterPattern {
     }
     fn gen_each_note(
         &mut self,
-        crnt_: &CrntMsrTick,
+        crnt_: &CrntTick,
         estk: &mut ElapseStack,
         tbl: i16,
     ) -> std::borrow::Cow<'static, [i16]> {
@@ -259,13 +259,14 @@ impl ClusterPattern {
         }
 
         //println!("  >>> NoteOn: {}, vel: {}, dur: {}", crnt_ev.note, crnt_ev.vel, crnt_ev.dur);
-        let mut evt_tick = CrntMsrTick {
+        let mut evt_tick = CrntTick {
             msr,
-            tick,
+            tick_in_msr: tick,
             tick_for_onemsr: self.tick_for_onemsr,
             ..Default::default()
         };
-        (evt_tick.msr, evt_tick.tick) = self.flt.disperse_tick(&evt_tick, estk.tg().get_bpm());
+        (evt_tick.msr, evt_tick.tick_in_msr) =
+            self.flt.disperse_tick(&evt_tick, estk.tg().get_bpm());
         let nt = create_note(
             self.inst_part,
             self.play_counter as u32, //  read pointer
@@ -279,7 +280,7 @@ impl ClusterPattern {
         );
         estk.add_elapse(Rc::clone(&nt));
     }
-    fn recalc_next_tick(&mut self, crnt_: &CrntMsrTick) -> i32 {
+    fn recalc_next_tick(&mut self, crnt_: &CrntTick) -> i32 {
         // 次の Tick を計算する
         let next_tick = self.notational_tick + self.ptn_each_dur;
         if next_tick >= crnt_.tick_for_onemsr || next_tick >= self.whole_tick {
@@ -326,7 +327,7 @@ impl Elapse for ClusterPattern {
         self.destroy
     }
     /// 再生 msr/tick に達したらコールされる
-    fn process(&mut self, crnt_: &CrntMsrTick, estk: &mut ElapseStack) {
+    fn process(&mut self, crnt_: &CrntTick, estk: &mut ElapseStack) {
         if self.destroy {
             return;
         }
@@ -334,18 +335,20 @@ impl Elapse for ClusterPattern {
         // crnt_ を記譜上の小節数に変換し、その後 elapsed_tick を計算する
         let ntcrnt_ = self.flt.convert_to_notational(crnt_);
 
-        if ntcrnt_.msr > self.notational_msr || ntcrnt_.tick >= self.whole_tick + self.ptn_tick {
+        if ntcrnt_.msr > self.notational_msr
+            || ntcrnt_.tick_in_msr >= self.whole_tick + self.ptn_tick
+        {
             self.next_msr = FULL;
             self.destroy = true;
-        } else if ntcrnt_.tick >= self.notational_tick {
+        } else if ntcrnt_.tick_in_msr >= self.notational_tick {
             self.notational_tick = self.generate_event(&ntcrnt_, estk);
             if self.notational_tick == END_OF_DATA {
                 self.next_msr = FULL;
                 self.destroy = true;
             } else {
-                let mt = CrntMsrTick {
+                let mt = CrntTick {
                     msr: self.notational_msr,
-                    tick: self.notational_tick,
+                    tick_in_msr: self.notational_tick,
                     tick_for_onemsr: ntcrnt_.tick_for_onemsr,
                     ..Default::default()
                 };
@@ -356,10 +359,10 @@ impl Elapse for ClusterPattern {
                     //    rlcrnt_.msr, rlcrnt_.tick, crnt_.msr, crnt_.tick, ntcrnt_.msr, ntcrnt_.tick
                     //);
                     self.next_msr = rlcrnt_.msr;
-                    self.next_tick = rlcrnt_.tick;
+                    self.next_tick = rlcrnt_.tick_in_msr;
                 } else {
                     self.next_msr = mt.msr;
-                    self.next_tick = mt.tick;
+                    self.next_tick = mt.tick_in_msr;
                 }
             }
         }
