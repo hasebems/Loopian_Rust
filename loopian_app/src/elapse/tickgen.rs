@@ -3,7 +3,10 @@
 //  Released under the MIT license
 //  https://opensource.org/licenses/mit-license.php
 //
-use crate::common::lpnlib::{DEFAULT_BPM, DEFAULT_TICK_FOR_ONE_MEASURE, Meter, NO_DATA};
+use super::meter_map::{AbsTick, MeterMap};
+use crate::common::lpnlib::{
+    DEFAULT_BPM, DEFAULT_TICK_FOR_ONE_MEASURE, DEFAULT_TICK_FOR_QUARTER, Meter, NO_DATA,
+};
 use std::time::{Duration, Instant};
 
 //*******************************************************************
@@ -11,6 +14,8 @@ use std::time::{Duration, Instant};
 //*******************************************************************
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct CrntTick {
+    pub tick: AbsTick, // 現在の絶対 tick（elastic 適用後）
+    // 以下は小節単位の処理のための値
     pub msr: i32,
     pub tick_in_msr: i32,
     pub tick_for_onemsr: i32,
@@ -19,6 +24,7 @@ pub struct CrntTick {
 impl Default for CrntTick {
     fn default() -> Self {
         Self {
+            tick: AbsTick::new(0),
             msr: 0,
             tick_in_msr: 0,
             tick_for_onemsr: DEFAULT_TICK_FOR_ONE_MEASURE,
@@ -32,7 +38,7 @@ impl CrntTick {
             msr: NO_DATA, // not during_play
             tick_in_msr: 0,
             tick_for_onemsr: DEFAULT_TICK_FOR_ONE_MEASURE,
-            imaginary_tick: None,
+            ..Default::default()
         }
     }
     pub fn reset(tick_for_onemsr: i32) -> Self {
@@ -40,7 +46,7 @@ impl CrntTick {
             msr: NO_DATA, // not during_play
             tick_in_msr: 0,
             tick_for_onemsr,
-            imaginary_tick: None,
+            ..Default::default()
         }
     }
     pub fn set(msr: i32) -> Self {
@@ -48,7 +54,7 @@ impl CrntTick {
             msr,
             tick_in_msr: 0,
             tick_for_onemsr: DEFAULT_TICK_FOR_ONE_MEASURE,
-            imaginary_tick: None,
+            ..Default::default()
         }
     }
     pub fn _is_older_than(&self, other: &CrntTick) -> bool {
@@ -79,18 +85,18 @@ pub enum RitType {
 pub struct TickGen {
     bpm: i16,
     meter: Meter,
-    tick_for_onemsr: i32,        // meter によって決まる１小節の tick 数
-    tick_for_beat: i32,          // 1拍の tick 数
-    bpm_stock: i16,              // change bpm で BPM を変えた直後の値
-    origin_time: Instant,        // start 時の絶対時間
-    bpm_start_time: Instant,     // tempo/meter が変わった時点の絶対時間、tick 計測の開始時間
-    bpm_start_tick: i32,         // tempo が変わった時点の tick, meter が変わったとき0clear
-    meter_start_msr: i32,        // meter が変わった時点の経過小節数
-    crnt_msr: i32,               // start からの小節数（最初の小節からイベントを出すため、-1初期化)
-    crnt_tick_inmsr: i32,        // 現在の小節内の tick 数
-    crnt_time: Instant,          // 現在の時刻
-    tick_from_meter_starts: f64, // meter_start_msr からの経過 tick 数
-    bpm_rate: f64,               // bpm 変化率 (1.0=変化なし、0.5=1/2、2.0=2倍)
+    tick_for_onemsr: i32, // meter によって決まる１小節の tick 数
+    tick_for_beat: i32,   // 1拍の tick 数
+    bpm_stock: i16,       // change bpm で BPM を変えた直後の値
+    origin_time: Instant, // start 時の絶対時間
+    meter_map: MeterMap,  // 絶対 tick と小節・拍の目盛り
+    base_tick: AbsTick,   // tick 計測の基準点（小節頭）
+    tick_from_base: f64,  // base_tick からの経過 tick 数（elastic 適用前）
+    crnt_tick: AbsTick,   // 現在の絶対 tick（elastic 適用後）
+    crnt_msr: i32,        // start からの小節数（最初の小節からイベントを出すため、-1初期化)
+    crnt_tick_inmsr: i32, // 現在の小節内の tick 数
+    crnt_time: Instant,   // 現在の時刻
+    bpm_rate: f64,        // bpm 変化率 (1.0=変化なし、0.5=1/2、2.0=2倍)
     elastic_param: ElasticParameter,
 
     rit_pending: bool, // rit. 開始準備中
@@ -119,9 +125,10 @@ impl TickGen {
             tick_for_beat: DEFAULT_TICK_FOR_ONE_MEASURE / 4,
             bpm_stock: DEFAULT_BPM,
             origin_time: Instant::now(),
-            bpm_start_time: Instant::now(),
-            bpm_start_tick: 0,
-            meter_start_msr: 0,
+            meter_map: MeterMap::new(Meter(4, 4)),
+            base_tick: AbsTick::new(0),
+            tick_from_base: 0.0,
+            crnt_tick: AbsTick::new(0),
             bpm_rate: 1.0,
             elastic_param: ElasticParameter {
                 els_type: 0,
@@ -130,7 +137,6 @@ impl TickGen {
             crnt_msr: -1,
             crnt_tick_inmsr: 0,
             crnt_time: Instant::now(),
-            tick_from_meter_starts: 0.0,
             rit_pending: false,
             during_rit: false,
             prm: RitPrm::default(),
@@ -142,17 +148,35 @@ impl TickGen {
             fermata_tick_inmsr: 0,
         }
     }
-    pub fn change_beat_event(&mut self, tick_for_onemsr: i32, meter: Meter) {
+    /// 再生中の拍子変更。now より後の最初の小節頭から反映する（change_meter_at_msrtop() で）
+    pub fn reserve_meter(&mut self, meter: Meter) {
+        self.meter_map.reserve(self.crnt_tick, meter);
+    }
+    /// 未再生時の拍子変更。すぐに反映する
+    pub fn set_meter(&mut self, meter: Meter) {
+        self.meter_map.reset(meter);
+        self.change_beat_event(meter);
+    }
+    /// 小節頭で呼ぶ。MeterMap の拍子がこの小節から変わっていれば反映し、true を返す
+    pub fn change_meter_at_msrtop(&mut self) -> bool {
+        let meter = self.meter_map.meter_at(self.crnt_tick);
+        if meter != self.meter {
+            self.change_beat_event(meter);
+            true
+        } else {
+            false
+        }
+    }
+    fn change_beat_event(&mut self, meter: Meter) {
         self.during_rit = false;
         self.during_fermata = false;
-        self.tick_for_onemsr = tick_for_onemsr;
+        // rit. / fermata を打ち切ったときに、その開始点に戻らないよう、今の小節頭に置き直す
+        self.base_tick = self.meter_map.msr_top(self.crnt_msr);
+        self.tick_from_base = 0.0;
         self.meter = meter;
-        self.meter_start_msr = self.crnt_msr;
-        self.tick_from_meter_starts = 0.0;
-        self.bpm_start_time = self.crnt_time;
-        self.bpm_start_tick = 0;
         // DEFAULT_TICK_FOR_ONE_MEASURE を分母で割った値が 1拍の tick 数で正しい！
         self.tick_for_beat = DEFAULT_TICK_FOR_ONE_MEASURE / self.meter.1;
+        self.tick_for_onemsr = self.tick_for_beat * self.meter.0;
         self.change_elastic_param(
             self.elastic_param.els_type,
             (self.elastic_param.depth * 10.0) as i16,
@@ -164,8 +188,6 @@ impl TickGen {
     fn change_bpm_event(&mut self, bpm: i16) {
         self.during_rit = false;
         self.during_fermata = false;
-        self.bpm_start_tick = self.calc_crnt_tick();
-        self.bpm_start_time = self.crnt_time; // Get current time
         self.bpm = bpm;
     }
     pub fn set_fermata(&mut self) {
@@ -183,18 +205,15 @@ impl TickGen {
         self.during_fermata = false;
         self.origin_time = time;
         self.crnt_time = time;
-        self.bpm_start_tick = 0;
-        self.bpm_start_time = time;
         self.bpm = bpm;
         self.bpm_stock = bpm;
         self.fermata_tps = 0;
         self.fermata_tick_inmsr = 0;
-        if resume {
-            self.meter_start_msr = self.crnt_msr;
-        } else {
-            self.meter_start_msr = 0;
-        }
-        self.tick_from_meter_starts = 0.0;
+        // 予約されていた拍子変更は、最初の小節頭で反映する
+        self.meter_map.reset(self.meter_map.latest_meter());
+        let start_msr = if resume { self.crnt_msr } else { 0 };
+        self.base_tick = self.meter_map.msr_top(start_msr);
+        self.tick_from_base = 0.0;
     }
     /// 再生中に Tick を進める
     /// @return (new_msr, new_beat, beat_num)
@@ -211,11 +230,13 @@ impl TickGen {
             // tick_for_beat * self.bpm as f32 * diff.as_secs_f32() / 60.0;
         } else {
             // same bpm
-            self.tick_from_meter_starts += self.calc_diff_tick(last_time);
-            self.crnt_msr =
-                (self.tick_from_meter_starts as i32) / self.tick_for_onemsr + self.meter_start_msr;
-            let raw_tick_inmsr = self.tick_from_meter_starts % (self.tick_for_onemsr as f64);
+            self.tick_from_base += self.calc_diff_tick(last_time);
+            let raw_tick = self.base_tick + self.tick_from_base as i32;
+            self.crnt_msr = self.meter_map.to_msr_tick(raw_tick).0;
+            let raw_tick_inmsr = (self.base_tick - self.meter_map.msr_top(self.crnt_msr)) as f64
+                + self.tick_from_base;
             self.crnt_tick_inmsr = self.covert_to_elastic_tick(raw_tick_inmsr);
+            self.crnt_tick = self.meter_map.msr_top(self.crnt_msr) + self.crnt_tick_inmsr;
             if self.rit_pending && self.is_over(self.start_mt) {
                 self.start_rit(self.crnt_time);
             }
@@ -244,6 +265,7 @@ impl TickGen {
         let msr = if self.crnt_msr < 0 { 0 } else { self.crnt_msr }; // 0以上の値にする
         if self.during_fermata {
             CrntTick {
+                tick: self.crnt_tick,
                 msr,
                 tick_in_msr: self.crnt_tick_inmsr,
                 tick_for_onemsr: self.tick_for_onemsr,
@@ -251,6 +273,7 @@ impl TickGen {
             }
         } else {
             CrntTick {
+                tick: self.crnt_tick,
                 msr,
                 tick_in_msr: self.crnt_tick_inmsr,
                 tick_for_onemsr: self.tick_for_onemsr,
@@ -263,11 +286,11 @@ impl TickGen {
         self.during_fermata = false;
         self.origin_time = Instant::now();
         self.crnt_time = Instant::now();
-        self.bpm_start_time = Instant::now();
-        self.bpm_start_tick = 0;
+        self.meter_map.reset(self.meter_map.latest_meter());
         self.crnt_msr = msr;
-        self.meter_start_msr = msr;
-        self.tick_from_meter_starts = 0.0;
+        self.base_tick = self.meter_map.msr_top(msr);
+        self.tick_from_base = 0.0;
+        self.crnt_tick = self.base_tick;
         self.crnt_tick_inmsr = 0;
     }
     pub fn get_tick(&self) -> (i32, i32, i32, i32) {
@@ -308,13 +331,6 @@ impl TickGen {
             self.bpm_rate = br;
         }
     }
-    // 拍子が変わってからの経過 tick 数を計算する
-    fn calc_crnt_tick(&self) -> i32 {
-        let diff = self.crnt_time - self.bpm_start_time;
-        let elapsed_tick =
-            ((self.tick_for_beat as f32) * (self.bpm as f32) * diff.as_secs_f32()) / 60.0;
-        elapsed_tick as i32 + self.bpm_start_tick
-    }
     // 直前の gen_tick 呼び出しからの経過 tick 数(float)を計算する
     fn calc_diff_tick(&self, last_time: Instant) -> f64 {
         let crnt_bpm = (self.bpm as f64) * self.bpm_rate;
@@ -325,7 +341,10 @@ impl TickGen {
         if self.elastic_param.depth > 0.0 {
             match self.elastic_param.els_type {
                 1 => self.barrade_tick(raw_tick_inmsr),
-                2 => self.swing_tick(raw_tick_inmsr),
+                // swing は 1拍が4分音符の拍子（x/4）のときだけ効く
+                2 if self.tick_for_beat == DEFAULT_TICK_FOR_QUARTER => {
+                    self.swing_tick(raw_tick_inmsr)
+                }
                 _ => raw_tick_inmsr.round() as i32,
             }
         } else {
@@ -340,6 +359,7 @@ impl TickGen {
         (y * self.tick_for_onemsr as f64).round() as i32
     }
     /// 拍の頭と拍の頭から半拍の位置を中心に、depth に応じて下に移動する関数
+    /// 1拍 = 480 tick（x/4）のときだけ呼ばれる
     fn swing_tick(&self, raw_tick_inmsr: f64) -> i32 {
         let clamped_tick = raw_tick_inmsr - 1.0; // 拍の頭は前の拍に含める
         let depth = self.elastic_param.depth;
@@ -374,22 +394,20 @@ impl TickGen {
                 .set_rit(self.bpm as f32, start_time, self.crnt_tick_inmsr, self.prm);
         }
         self.during_rit = true;
-        self.meter_start_msr = self.crnt_msr;
-        self.tick_from_meter_starts = 0.0;
-        self.bpm_start_time = start_time;
+        // rit. 中の tick は、rit. を始めた小節の頭からの積算で表す
+        self.base_tick = self.meter_map.msr_top(self.crnt_msr);
+        self.tick_from_base = 0.0;
     }
     fn gen_rit(&mut self) {
-        let (addup_tick, cross_barline, rit_end) = self.ritgen.calc_tick_rit(self.crnt_time);
-        self.crnt_msr += if cross_barline { 1 } else { 0 };
-        self.crnt_tick_inmsr = addup_tick % self.tick_for_onemsr;
+        let (addup_tick, _cross_barline, rit_end) = self.ritgen.calc_tick_rit(self.crnt_time);
+        self.crnt_tick = self.base_tick + addup_tick;
+        (self.crnt_msr, self.crnt_tick_inmsr) = self.meter_map.to_msr_tick(self.crnt_tick);
         if rit_end {
             // rit 終了
             self.rit_pending = false;
             self.during_rit = false;
-            self.meter_start_msr = self.crnt_msr;
-            self.tick_from_meter_starts = 0.0;
-            self.bpm_start_time = self.crnt_time;
-            self.bpm_start_tick = self.crnt_tick_inmsr;
+            self.base_tick = self.meter_map.msr_top(self.crnt_msr);
+            self.tick_from_base = 0.0;
             self.prm = RitPrm::default();
             self.start_mt = CrntTick::default();
             if self.bpm_stock == 0 {
@@ -402,6 +420,7 @@ impl TickGen {
     fn start_fermata(&mut self) {
         self.bpm = 0;
         self.crnt_tick_inmsr = 0;
+        self.crnt_tick = self.meter_map.msr_top(self.crnt_msr);
         self.during_fermata = true;
         self.fermata_tps = 60; // fermata での音符の伸びを設定
         self.fermata_start_time = self.crnt_time;

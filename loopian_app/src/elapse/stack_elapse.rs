@@ -46,7 +46,6 @@ pub struct ElapseStack {
     crnt_time: Instant,
     last_crnt_tick: CrntTick,
     bpm_stock: i16,
-    beat_stock: Meter,
     fine_stock: Option<FineType>,
     current_key: u8,
 
@@ -134,7 +133,6 @@ impl ElapseStack {
             crnt_time: Instant::now(),
             last_crnt_tick: CrntTick::new(),
             bpm_stock: DEFAULT_BPM,
-            beat_stock: Meter(4, 4),
             fine_stock: None,
             current_key: 0,
             during_play: false,
@@ -372,10 +370,7 @@ impl ElapseStack {
         // 小節先頭ならば、beat/bpm のイベント調査
         self.limit_for_deb = 0;
         // change beat event
-        if self.beat_stock != self.tg.get_meter() {
-            let tick_for_onemsr =
-                (DEFAULT_TICK_FOR_ONE_MEASURE / self.beat_stock.1) * self.beat_stock.0;
-            self.tg.change_beat_event(tick_for_onemsr, self.beat_stock);
+        if self.tg.change_meter_at_msrtop() {
             *crnt_ = self.tg.get_crnt_tick(); //再設定
         }
         // for GUI(8indicator)
@@ -738,12 +733,14 @@ impl ElapseStack {
         }
     }
     fn set_meter(&mut self, msg: [i16; 2]) {
-        self.beat_stock = Meter(msg[0] as i32, msg[1] as i32);
+        let meter = Meter(msg[0] as i32, msg[1] as i32);
+        if self.during_play {
+            self.tg.reserve_meter(meter);
+        }
         self.sync(MsgSync::All);
         if !self.during_play {
-            let tick_for_onemsr = (DEFAULT_TICK_FOR_ONE_MEASURE / msg[1] as i32) * msg[0] as i32;
-            self.last_crnt_tick.tick_for_onemsr = tick_for_onemsr;
-            self.tg.change_beat_event(tick_for_onemsr, self.beat_stock);
+            self.tg.set_meter(meter);
+            self.last_crnt_tick.tick_for_onemsr = self.tg.get_beat_tick().0;
         }
     }
     fn phrase(&mut self, part_num: i16, evts: PhrData) {
