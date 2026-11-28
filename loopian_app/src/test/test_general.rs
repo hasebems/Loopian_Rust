@@ -34,7 +34,7 @@ fn pedal() {
                         dt.evts[0],
                         PhrEvt::Note(NoteEvt {
                             tick: 0,
-                            dur: 440,
+                            dur: 480,
                             note: NoteNum::Num(60),
                             floating: false,
                             amp: Amp::default(),
