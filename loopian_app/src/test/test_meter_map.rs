@@ -94,3 +94,15 @@ fn reset_rebuilds_with_one_meter() {
     assert_eq!(mm.msr_top(5), t(1440 * 5));
     assert_eq!(mm.to_msr_tick(t(1440 * 5 + 3)), (5, 3));
 }
+
+#[test]
+fn reserve_at_msr() {
+    let mut mm = MeterMap::new(Meter(4, 4));
+    mm.reserve_at_msr(3, Meter(3, 4));
+    assert_eq!(mm.msr_top(3), t(1920 * 3));
+    assert_eq!(mm.msr_top(4), t(1920 * 3 + 1440));
+    // 小節 0 からの予約は、目盛りの作り直しと同じ
+    mm.reserve_at_msr(0, Meter(6, 8));
+    assert_eq!(mm.msr_top(2), t(1440 * 2));
+    assert!(mm.latest_meter() == Meter(6, 8));
+}

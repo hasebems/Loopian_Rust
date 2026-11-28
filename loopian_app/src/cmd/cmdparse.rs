@@ -374,14 +374,10 @@ impl LoopianCmd {
         "All Sound Off!".to_string()
     }
     fn cmd_resume(&mut self) -> String {
-        if !self.during_play {
-            // resume
-            self.sndr.send_msg_to_elapse(ElpsMsg::Ctrl(MsgCtrl::Resume));
-            self.during_play = true;
-            "Resume.".to_string()
-        } else {
-            "Playing now!".to_string()
-        }
+        // fermata 中は再生中のままなので、再生中でも送る（fermata 中でなければ elapse が無視する）
+        self.sndr.send_msg_to_elapse(ElpsMsg::Ctrl(MsgCtrl::Resume));
+        self.during_play = true;
+        "Resume!".to_string()
     }
     fn cmd_reconnect(&mut self) -> String {
         self.sndr

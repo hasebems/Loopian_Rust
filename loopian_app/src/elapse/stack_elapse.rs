@@ -288,7 +288,9 @@ impl ElapseStack {
             self.last_crnt_tick = crnt_;
             // 小節先頭、Beat 先頭の処理
             if msrtop {
-                if let Some(fine_type) = self.fine_stock {
+                if crnt_.msr > MAX_MEASURE {
+                    self.stop();
+                } else if let Some(fine_type) = self.fine_stock {
                     self.analyze_fine_msrtop(fine_type, &mut crnt_);
                 } else {
                     self.measure_top(&mut crnt_);
@@ -537,7 +539,11 @@ impl ElapseStack {
     //      Control Message
     //*******************************************************************
     fn start(&mut self, resume: bool) {
-        if self.during_play && !resume {
+        // 再生中の resume は、fermata で止まっているときだけ受け付ける
+        if self.during_play && !(resume && self.tg.is_fermata()) {
+            if resume {
+                println!(">>>Resume is ignored: not in fermata");
+            }
             return;
         }
 
@@ -573,6 +579,9 @@ impl ElapseStack {
             return;
         }
         self.during_play = false;
+        // stop でも fine でも、予約されていた rit. と fine はクリアする
+        self.tg.stop();
+        self.fine_stock = None;
         self.last_crnt_tick = CrntTick::reset(self.last_crnt_tick.tick_for_onemsr);
         let stop_vec = self.elapse_vec.to_vec();
         for elps in stop_vec.iter() {
@@ -651,20 +660,25 @@ impl ElapseStack {
                     RitStrength::Nrm => 60,
                     RitStrength::Mlt => 40,
                 };
+                // fine に向かっている rit. のあとには続けない
+                if self.fine_stock.is_some() && self.tg.is_rit_chained() {
+                    println!(">>>Rit. is ignored: rit. to fine is running");
+                    return;
+                }
                 let target_bpm = match after {
-                    RitAfter::Atmp => self.tg.get_bpm(),
+                    RitAfter::Atmp | RitAfter::Fine => self.tg.get_bpm(),
                     RitAfter::Fermata => 0,
-                    RitAfter::Fine => {
-                        self.fine_stock = if bar > 0 {
-                            Some(FineType::NextNBar(bar as i32 + 1))
-                        } else {
-                            Some(FineType::NextBar)
-                        };
-                        self.tg.get_bpm()
-                    }
                     RitAfter::Bpm(bpm) => bpm,
                 };
-                self.tg.prepare_rit(strength_val, bar as i32, target_bpm);
+                let end_msr = self.tg.prepare_rit(strength_val, bar as i32, target_bpm);
+                if after == RitAfter::Fine {
+                    // rit. が終わる小節の頭で止まる
+                    let remain = end_msr - self.tg.get_crnt_tick().msr;
+                    self.fine_stock = Some(FineType::NextNBar(remain));
+                } else if matches!(self.fine_stock, Some(FineType::NextNBar(_))) {
+                    // 準備中の rit.fine を fine なしの rit. で置き換えたので、fine も取り消す
+                    self.fine_stock = None;
+                }
             }
             MsgRit::Riten(rate) => {
                 let rate = rate.clamp(-90, 90);

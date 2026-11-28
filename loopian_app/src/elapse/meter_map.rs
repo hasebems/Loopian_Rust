@@ -77,10 +77,16 @@ impl MeterMap {
     /// 再生中の拍子変更。now より後の最初の小節頭から meter にする。
     /// それより後に入っていた予約は取り消す
     pub fn reserve(&mut self, now: AbsTick, meter: Meter) {
-        let top = self.next_msr_top(now);
-        let msr = self.to_msr_tick(top).0;
-        self.segs.retain(|s| s.start_tick < top);
-        if self.seg_at(top).meter != meter {
+        let msr = self.to_msr_tick(self.next_msr_top(now)).0;
+        self.reserve_at_msr(msr, meter);
+    }
+    /// msr 小節目の頭から meter にする。それより後に入っていた予約は取り消す
+    pub fn reserve_at_msr(&mut self, msr: i32, meter: Meter) {
+        let top = self.msr_top(msr);
+        self.segs.retain(|s| s.start_msr < msr);
+        if self.segs.is_empty() {
+            *self = Self::new(meter);
+        } else if self.seg_at(top).meter != meter {
             self.segs.push(MeterSeg::new(top, msr, meter));
         }
     }
@@ -119,6 +125,13 @@ impl MeterMap {
     }
     pub fn meter_at(&self, t: AbsTick) -> Meter {
         self.seg_at(t).meter
+    }
+    /// after_msr より後で、最初に拍子が変わる小節（予約）
+    pub fn next_change_msr(&self, after_msr: i32) -> Option<i32> {
+        self.segs
+            .iter()
+            .find(|s| s.start_msr > after_msr)
+            .map(|s| s.start_msr)
     }
     /// 予約を含めて、最後に入っている拍子
     pub fn latest_meter(&self) -> Meter {

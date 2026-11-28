@@ -18,6 +18,7 @@ pub const FULL: i32 = 10000;
 pub const _ALL_PART: i16 = -1;
 pub const _KEEP: i32 = 0;
 pub const LAST: i32 = 10000;
+pub const MAX_MEASURE: i32 = 99999; // この小節が終わったら再生を止める（絶対 tick が i32 に収まる範囲）
 
 pub const NO_ROOT: i16 = 0; // root = 1:Ib,2:I,3:I# ...
 pub const NO_TABLE: i16 = 10000;

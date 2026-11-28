@@ -99,10 +99,12 @@ pub struct TickGen {
     bpm_rate: f64,        // bpm 変化率 (1.0=変化なし、0.5=1/2、2.0=2倍)
     elastic_param: ElasticParameter,
 
-    rit_pending: bool, // rit. 開始準備中
+    rit_pending: bool, // rit. 開始準備中（rit. 中も true）
+    rit_end_msr: i32,  // rit. が終わる小節（この小節の頭で終わる）
     during_rit: bool,
     prm: RitPrm,
     start_mt: CrntTick,
+    next_rit: Option<NextRit>, // rit. 中・fermata 中に来た rit.（続きとして一つだけ予約する）
     ritgen: Box<dyn Rit>,
 
     during_fermata: bool, // fermata で止まっている状態
@@ -138,9 +140,11 @@ impl TickGen {
             crnt_tick_inmsr: 0,
             crnt_time: Instant::now(),
             rit_pending: false,
+            rit_end_msr: 0,
             during_rit: false,
             prm: RitPrm::default(),
             start_mt: CrntTick::default(),
+            next_rit: None,
             ritgen: rit,
             during_fermata: false,
             fermata_tps: 0,
@@ -149,8 +153,21 @@ impl TickGen {
         }
     }
     /// 再生中の拍子変更。now より後の最初の小節頭から反映する（change_meter_at_msrtop() で）
+    /// rit. の途中では拍子を変えない。rit. の途中の小節頭からの変更は、rit. が終わる小節頭まで延期する
     pub fn reserve_meter(&mut self, meter: Meter) {
-        self.meter_map.reserve(self.crnt_tick, meter);
+        let msr = self
+            .meter_map
+            .to_msr_tick(self.meter_map.next_msr_top(self.crnt_tick))
+            .0;
+        if self.rit_pending && self.start_mt.msr < msr && msr < self.rit_end_msr {
+            println!(
+                ">>>Meter change is postponed to the end of rit.: Msr {}",
+                self.rit_end_msr
+            );
+            self.meter_map.reserve_at_msr(self.rit_end_msr, meter);
+        } else {
+            self.meter_map.reserve(self.crnt_tick, meter);
+        }
     }
     /// 未再生時の拍子変更。すぐに反映する
     pub fn set_meter(&mut self, meter: Meter) {
@@ -158,9 +175,10 @@ impl TickGen {
         self.change_beat_event(meter);
     }
     /// 小節頭で呼ぶ。MeterMap の拍子がこの小節から変わっていれば反映し、true を返す
+    /// fermata 中は反映しない（fermata を優先する。止めて再生し直したときに反映される）
     pub fn change_meter_at_msrtop(&mut self) -> bool {
         let meter = self.meter_map.meter_at(self.crnt_tick);
-        if meter != self.meter {
+        if meter != self.meter && !self.during_fermata {
             self.change_beat_event(meter);
             true
         } else {
@@ -201,6 +219,7 @@ impl TickGen {
     }
     //pub fn calc_tick(&mut self)
     pub fn start(&mut self, time: Instant, bpm: i16, resume: bool) {
+        let release_fermata = resume && self.during_fermata;
         self.during_rit = false;
         self.during_fermata = false;
         self.origin_time = time;
@@ -209,11 +228,29 @@ impl TickGen {
         self.bpm_stock = bpm;
         self.fermata_tps = 0;
         self.fermata_tick_inmsr = 0;
-        // 予約されていた拍子変更は、最初の小節頭で反映する
-        self.meter_map.reset(self.meter_map.latest_meter());
         let start_msr = if resume { self.crnt_msr } else { 0 };
+        // 予約されていた拍子変更は、ここで反映する（resume でも、再開した小節から新しい拍子）
+        let latest = self.meter_map.latest_meter();
+        self.meter_map.reset(latest);
+        if latest != self.meter {
+            self.change_beat_event(latest);
+        }
         self.base_tick = self.meter_map.msr_top(start_msr);
         self.tick_from_base = 0.0;
+        // fermata の間持っていた続きの rit. は、再開した小節の頭から始める
+        if release_fermata && let Some(nr) = self.next_rit.take() {
+            let start_mt = self.msr_top_tick(start_msr);
+            self.reserve_rit(start_mt, nr);
+        }
+    }
+    /// 再生を止めたときに呼ぶ。rit. は準備中・続きの予約も含めてすべてクリアする
+    pub fn stop(&mut self) {
+        self.next_rit = None;
+        self.rit_pending = false;
+        self.during_rit = false;
+        self.prm = RitPrm::default();
+        self.start_mt = CrntTick::default();
+        self.rit_end_msr = 0;
     }
     /// 再生中に Tick を進める
     /// @return (new_msr, new_beat, beat_num)
@@ -286,7 +323,6 @@ impl TickGen {
         self.during_fermata = false;
         self.origin_time = Instant::now();
         self.crnt_time = Instant::now();
-        self.meter_map.reset(self.meter_map.latest_meter());
         self.crnt_msr = msr;
         self.base_tick = self.meter_map.msr_top(msr);
         self.tick_from_base = 0.0;
@@ -374,21 +410,77 @@ impl TickGen {
     }
     /// rit. を開始準備する
     /// 現在の時間と tick を得るが、rit. 開始は拍にクオンタイズされるため、すぐに開始しない
-    pub fn prepare_rit(&mut self, ratio: i32, bar: i32, target_bpm: i16) {
-        self.prm = RitPrm {
+    /// 準備中の rit. は置き換える。rit. 中・fermata 中なら、続きとして予約する（一つだけ。後から来た方で置き換える）
+    /// @return rit. が終わる小節（続きのときは今の rit. が終わる小節を足した見込み）
+    pub fn prepare_rit(&mut self, ratio: i32, bar: i32, target_bpm: i16) -> i32 {
+        let nr = NextRit {
             ratio,
             bar,
+            target_bpm,
+        };
+        if self.is_rit_chained() {
+            println!(">>>Rit. is reserved after the current rit.");
+            self.next_rit = Some(nr);
+            let start_msr = if self.during_rit {
+                self.rit_end_msr
+            } else {
+                self.crnt_msr
+            };
+            return start_msr + bar + 1;
+        }
+        self.next_rit = None;
+        let crnt = self.get_crnt_tick();
+        let start_mt = self.quantize_tick(crnt, self.meter.1);
+        self.reserve_rit(start_mt, nr);
+        self.rit_end_msr
+    }
+    pub fn is_fermata(&self) -> bool {
+        self.during_fermata
+    }
+    /// 今 rit. を入力すると、続きの rit. として予約されるか
+    pub fn is_rit_chained(&self) -> bool {
+        self.during_rit || self.during_fermata
+    }
+    /// start_mt から rit. する準備。rit. がかかる範囲に拍子変更の予約があれば、rit. が終わる小節まで延期する
+    fn reserve_rit(&mut self, start_mt: CrntTick, nr: NextRit) {
+        self.start_mt = start_mt;
+        let start_msr = start_mt.msr;
+        self.rit_end_msr = start_msr + nr.bar + 1;
+        if let Some(chg) = self.meter_map.next_change_msr(start_msr)
+            && chg < self.rit_end_msr
+        {
+            println!(
+                ">>>Meter change is postponed to the end of rit.: Msr {}",
+                self.rit_end_msr
+            );
+            let meter = self.meter_map.latest_meter();
+            // 今の拍子で予約し直して元の予約を取り消してから、rit. の終わりに移す
+            self.meter_map.reserve_at_msr(chg, self.meter);
+            self.meter_map.reserve_at_msr(self.rit_end_msr, meter);
+        }
+        self.prm = RitPrm {
+            ratio: nr.ratio,
+            bar: nr.bar,
             tick_for_onemsr: self.tick_for_onemsr,
             tick_for_beat: self.tick_for_beat,
         };
         self.rit_pending = true;
         self.during_rit = false;
-        let crnt = self.get_crnt_tick();
-        self.start_mt = self.quantize_tick(crnt, self.meter.1);
-        self.bpm_stock = target_bpm;
+        self.bpm_stock = nr.target_bpm;
+    }
+    fn msr_top_tick(&self, msr: i32) -> CrntTick {
+        CrntTick {
+            msr,
+            tick_in_msr: 0,
+            tick_for_onemsr: self.tick_for_onemsr,
+            ..Default::default()
+        }
     }
     // rit. 開始
     fn start_rit(&mut self, start_time: Instant) {
+        // 準備してから始まるまでに拍子が変わっていることがあるので、始まるときの拍子で rit. する
+        self.prm.tick_for_onemsr = self.tick_for_onemsr;
+        self.prm.tick_for_beat = self.tick_for_beat;
         if self.prm.ratio < 100 && !self.during_rit && !self.during_fermata {
             self.ritgen
                 .set_rit(self.bpm as f32, start_time, self.crnt_tick_inmsr, self.prm);
@@ -402,7 +494,8 @@ impl TickGen {
         let (addup_tick, _cross_barline, rit_end) = self.ritgen.calc_tick_rit(self.crnt_time);
         self.crnt_tick = self.base_tick + addup_tick;
         (self.crnt_msr, self.crnt_tick_inmsr) = self.meter_map.to_msr_tick(self.crnt_tick);
-        if rit_end {
+        // rit. が終わる小節に入ったら、rit. の計算によらず終える（そこから拍子が変わることがある）
+        if rit_end || self.crnt_msr >= self.rit_end_msr {
             // rit 終了
             self.rit_pending = false;
             self.during_rit = false;
@@ -411,11 +504,27 @@ impl TickGen {
             self.prm = RitPrm::default();
             self.start_mt = CrntTick::default();
             if self.bpm_stock == 0 {
-                // start fermata
+                // start fermata（続きの rit. は fermata が解けるまで持っておく）
                 self.start_fermata();
+            } else if let Some(nr) = self.next_rit.take() {
+                self.start_next_rit(nr);
+            } else {
+                self.bpm = self.bpm_stock;
             }
-            self.bpm = self.bpm_stock;
         }
+    }
+    /// 続きの rit. を、今の rit. が終わった小節の頭から、そこで到達したテンポで始める
+    fn start_next_rit(&mut self, nr: NextRit) {
+        let reached = self.ritgen.get_real_bpm();
+        self.bpm = if reached > 0 { reached } else { self.bpm_stock };
+        // この小節頭からの拍子変更は先に反映し、新しい拍子で rit. する
+        let meter = self.meter_map.meter_at(self.crnt_tick);
+        if meter != self.meter {
+            self.change_beat_event(meter);
+        }
+        let start_mt = self.msr_top_tick(self.crnt_msr);
+        self.reserve_rit(start_mt, nr);
+        self.start_rit(self.crnt_time);
     }
     fn start_fermata(&mut self) {
         self.bpm = 0;
@@ -461,6 +570,13 @@ pub struct RitPrm {
     bar: i32, // これから rit.する小節数, 0: 次の小節まで、1: 次の次の小節まで (何回小節跨ぎをスルーするか)
     tick_for_onemsr: i32, // 1小節の tick 数
     tick_for_beat: i32, // 1拍の tick 数
+}
+/// 続きとして予約した rit. の指定
+#[derive(Clone, Copy)]
+struct NextRit {
+    ratio: i32,
+    bar: i32,
+    target_bpm: i16,
 }
 pub trait Rit {
     // rit 開始時に呼ばれる
