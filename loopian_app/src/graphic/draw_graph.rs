@@ -116,10 +116,7 @@ impl Graphic {
 
     pub fn new(app: &App) -> Graphic {
         // フォントをロード（初期化時に一度だけ）
-        let fonts = FONT_FILES
-            .iter()
-            .map(|f| Self::load_font(app, f))
-            .collect();
+        let fonts = FONT_FILES.iter().map(|f| Self::load_font(app, f)).collect();
 
         Self {
             graphmsg: Vec::new(),
@@ -155,7 +152,9 @@ impl Graphic {
     /// 実行ファイルの場所から assets フォルダを探す（nannou 0.19 の assets_path() と同じ探し方）
     fn assets_path() -> Result<std::path::PathBuf, nannou::find_folder::Error> {
         let exe_path = std::env::current_exe()?;
-        let exe_dir = exe_path.parent().ok_or(nannou::find_folder::Error::NotFound)?;
+        let exe_dir = exe_path
+            .parent()
+            .ok_or(nannou::find_folder::Error::NotFound)?;
         nannou::find_folder::Search::ParentsThenKids(5, 3)
             .of(exe_dir.into())
             .for_folder("assets")
@@ -265,9 +264,7 @@ impl Graphic {
         }
     }
     fn apply_graphic_msg(&mut self, guiev: &mut GuiEv, crnt_time: f32, msg: &GraphicMsg) {
-        if let Some(svce) =
-            get_view_instance(guiev, crnt_time, msg, self.gmode, FONT_NRM)
-        {
+        if let Some(svce) = get_view_instance(guiev, crnt_time, msg, self.gmode, FONT_NRM) {
             self.svce = Some(svce);
         }
     }

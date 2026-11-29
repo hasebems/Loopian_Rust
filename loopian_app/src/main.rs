@@ -19,10 +19,10 @@ use bevy::input::ButtonState;
 use bevy::input::keyboard::KeyboardInput;
 use nannou::prelude::*;
 use std::env;
-use std::sync::mpsc;
-use std::sync::mpsc::{RecvTimeoutError, TryRecvError};
-use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Mutex;
+use std::sync::mpsc;
+use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::{RecvTimeoutError, TryRecvError};
 use std::thread;
 
 use cmd::input_txt::{InputText, KeyInput};
@@ -76,7 +76,7 @@ pub struct Model {
     first_run: bool,
     window_px: (u32, u32), // 設定ファイルで指定された window サイズ（pixel）
     window_resize_cnt: u32, // window サイズ合わせを試みる残りフレーム数
-    // as you like
+                           // as you like
 }
 fn model(app: &App) -> Model {
     let (txmsg, rxui) = gen_elapse_thread();

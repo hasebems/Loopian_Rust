@@ -1,5 +1,5 @@
-use nannou::prelude::*;
 use loopian_graphic_api::font::FontName;
+use nannou::prelude::*;
 
 use loopian_graphic_api::Resize;
 use loopian_graphic_api::generative_view::{BeatObj, GenerativeView, GraphMode, NoteObj};

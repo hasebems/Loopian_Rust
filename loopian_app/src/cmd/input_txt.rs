@@ -316,10 +316,10 @@ impl InputText {
         }
     }
     fn input_letter(&mut self, ltr: &char) {
-        // "eq" を "=" に、"ps" を "+" に、"mn" を "-" に変換 
-        if (*ltr == 'q' && self.try_convert_to_symbol('e', '=')) ||
-           (*ltr == 's' && self.try_convert_to_symbol('p', '+')) ||
-           (*ltr == 'n' && self.try_convert_to_symbol('m', '-'))
+        // "eq" を "=" に、"ps" を "+" に、"mn" を "-" に変換
+        if (*ltr == 'q' && self.try_convert_to_symbol('e', '='))
+            || (*ltr == 's' && self.try_convert_to_symbol('p', '+'))
+            || (*ltr == 'n' && self.try_convert_to_symbol('m', '-'))
         {
             return;
         }
