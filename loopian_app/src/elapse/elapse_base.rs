@@ -3,6 +3,7 @@
 //  Released under the MIT license
 //  https://opensource.org/licenses/mit-license.php
 //
+use super::meter_map::{AbsTick, MeterMap};
 use super::stack_elapse::ElapseStack;
 use super::tickgen::CrntTick;
 
@@ -33,6 +34,13 @@ pub enum ElapseMsg {
     _MsgNone,
 }
 
+/// 次に呼ばれる時点。derive(Ord) は書いた順に並ぶので、At(t) はどれも Finished より前になる
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum NextTick {
+    At(AbsTick),
+    Finished, // 役目を終えた。もう呼ばない
+}
+
 //*******************************************************************
 //          Elapse Struct
 //*******************************************************************
@@ -49,10 +57,10 @@ pub trait Elapse {
     fn id(&self) -> ElapseId;
     /// priority を得る
     fn prio(&self) -> u32;
-    /// 次に呼ばれる小節番号、Tick数を返す(bool:trueは、Floating Tickを意味する)
-    fn next(&self) -> (i32, i32, bool);
-    /// User による start/play 時にコールされる msr:開始小節番号
-    fn start(&mut self, msr: i32);
+    /// 次に呼ばれる時点を返す(bool:trueは、Floating Tickを意味する)
+    fn next(&self) -> (NextTick, bool);
+    /// User による start/play 時にコールされる at:開始小節の頭
+    fn start(&mut self, at: AbsTick);
     /// User による stop 時にコールされる
     fn stop(&mut self, estk: &mut ElapseStack);
     /// 再生データを消去
@@ -82,5 +90,5 @@ pub trait Loop: Elapse {
         (msr, tick)
     }
     /// Loopの途中から再生するための小節数を設定
-    fn set_forward(&mut self, crnt_: &CrntTick, elapsed_msr: i32);
+    fn set_forward(&mut self, crnt_: &CrntTick, elapsed_msr: i32, mm: &MeterMap);
 }

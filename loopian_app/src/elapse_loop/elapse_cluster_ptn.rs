@@ -11,6 +11,7 @@ use crate::cmd::{txt2seq_cmps, txt2seq_cmps::*};
 use crate::common::lpnlib::*;
 use crate::elapse::elapse_base::*;
 use crate::elapse::elapse_note::*;
+use crate::elapse::meter_map::AbsTick;
 use crate::elapse::stack_elapse::ElapseStack;
 use crate::elapse::tickgen::CrntTick;
 use crate::elapse_loop::floating_tick::FloatingTick;
@@ -37,17 +38,17 @@ pub struct ClusterPattern {
     para: bool,
     artic_rate: i32,
     phrase_amp: i16,
-    flt: FloatingTick,    //   FloatingTick を保持する
-    notational_msr: i32,  //   記譜上の小節番号
-    notational_tick: i32, //   記譜上の Tick 数
-    tick_for_onemsr: i32, //   1小節あたりの Tick 数
+    flt: FloatingTick,       //   FloatingTick を保持する
+    notational_msr: i32,     //   記譜上の小節番号
+    notational_top: AbsTick, //   記譜上の小節の頭
+    notational_tick: i32,    //   記譜上の Tick 数
+    tick_for_onemsr: i32,    //   1小節あたりの Tick 数
 
     // for super's member
     whole_tick: i32,
     destroy: bool,
     _first_msr_num: i32,
-    next_msr: i32,  //   次に呼ばれる小節番号が保持される
-    next_tick: i32, //   次に呼ばれるTick数が保持される
+    next: NextTick, //   次に呼ばれる時点
 }
 impl ClusterPattern {
     const EACH_DISPERSE: i32 = 60; // Tick の散らし幅の単位
@@ -58,7 +59,7 @@ impl ClusterPattern {
         part: u32, // loop pid
         keynote: u8,
         inst_part: InstPart,
-        mst: (i32, i32, i32, i32), // (notational_msr, real_msr, real_tick, tick_for_onemsr)
+        (nt_msr, nt_top, real): (i32, AbsTick, CrntTick), // (notational_msr, その小節の頭, 現実の現在)
         (ptn, ana, artic_rate, phrase_amp): (ClsPatternEvt, &[AnaEvt], i32, i16),
         //        ptn: ClsPatternEvt,
         //        ana: &[AnaEvt],
@@ -72,17 +73,14 @@ impl ClusterPattern {
         //   FloatingTick を生成する
         let floating = ptn.arpeggio > 0;
         let mut flt = FloatingTick::new(floating);
+        let tick_for_onemsr = real.tick_for_onemsr;
         flt.set_crnt(
+            &real,
             &CrntTick {
-                msr: mst.1,
-                tick_in_msr: mst.2,
-                tick_for_onemsr: mst.3,
-                ..Default::default()
-            },
-            &CrntTick {
-                msr: mst.0,
+                tick: nt_top,
+                msr: nt_msr,
                 tick_in_msr: 0,
-                tick_for_onemsr: mst.3,
+                tick_for_onemsr,
                 ..Default::default()
             },
         );
@@ -101,7 +99,7 @@ impl ClusterPattern {
             ptn_min_nt: ptn.lowest,
             ptn_amp: ptn.amp,
             ptn_each_dur: if ptn.each_dur == ENOUGH {
-                mst.3 // tick_for_onemsr をそのまま使う
+                tick_for_onemsr // tick_for_onemsr をそのまま使う
             } else {
                 ptn.each_dur as i32
             },
@@ -116,16 +114,16 @@ impl ClusterPattern {
             artic_rate,
             phrase_amp,
             flt,
-            notational_msr: mst.0,  //   記譜上の小節番号
-            notational_tick: 0,     //   記譜上の Tick 数
-            tick_for_onemsr: mst.3, //   1小節あたりの Tick 数
+            notational_msr: nt_msr,
+            notational_top: nt_top,
+            notational_tick: 0,
+            tick_for_onemsr,
 
             // for super's member
             whole_tick: ptn.dur as i32,
             destroy: false,
-            _first_msr_num: mst.0,
-            next_msr: mst.1,
-            next_tick: mst.2,
+            _first_msr_num: nt_msr,
+            next: NextTick::At(real.tick),
         }))
     }
     fn generate_event(&mut self, crnt_: &CrntTick, estk: &mut ElapseStack) -> i32 {
@@ -231,20 +229,12 @@ impl ClusterPattern {
             } else {
                 0
             };
-            let mut msr = self.notational_msr;
-            let mut tick = self.notational_tick + arp;
-            if tick < 0 {
-                tick += self.tick_for_onemsr;
-                msr -= 1;
-            } else if tick >= self.tick_for_onemsr {
-                tick -= self.tick_for_onemsr;
-                msr += 1;
-            }
-            self.gen_note_ev(estk, *nt, msr, tick);
+            let at = self.notational_top + self.notational_tick + arp;
+            self.gen_note_ev(estk, *nt, at);
         }
     }
     /// NoteOn イベントを生成
-    fn gen_note_ev(&mut self, estk: &mut ElapseStack, note: i16, msr: i32, tick: i32) {
+    fn gen_note_ev(&mut self, estk: &mut ElapseStack, note: i16, at: AbsTick) {
         let mut crnt_ev = NoteEvt {
             dur: self.ptn_each_dur as i16,
             note: NoteNum::Num(note as u8),
@@ -259,14 +249,7 @@ impl ClusterPattern {
         }
 
         //println!("  >>> NoteOn: {}, vel: {}, dur: {}", crnt_ev.note, crnt_ev.vel, crnt_ev.dur);
-        let mut evt_tick = CrntTick {
-            msr,
-            tick_in_msr: tick,
-            tick_for_onemsr: self.tick_for_onemsr,
-            ..Default::default()
-        };
-        (evt_tick.msr, evt_tick.tick_in_msr) =
-            self.flt.disperse_tick(&evt_tick, estk.tg().get_bpm());
+        let evt_tick = self.flt.disperse_tick(at, estk.tg().get_bpm());
         let nt = create_note(
             self.inst_part,
             self.play_counter as u32, //  read pointer
@@ -274,7 +257,13 @@ impl ClusterPattern {
             NoteParam::new(
                 &crnt_ev,
                 deb_txt!(" / Pt:{} Lp:{}", self.part, self.id.sid),
-                (self.keynote, evt_tick, self.inst_part, false),
+                (
+                    self.keynote,
+                    evt_tick,
+                    self.tick_for_onemsr,
+                    self.inst_part,
+                    false,
+                ),
             ),
             self.phrase_amp,
         );
@@ -303,23 +292,21 @@ impl Elapse for ClusterPattern {
     fn prio(&self) -> u32 {
         self.priority
     }
-    /// 次に呼ばれる小節番号、Tick数を返す
-    fn next(&self) -> (i32, i32, bool) {
-        (self.next_msr, self.next_tick, false)
+    /// 次に呼ばれる時点を返す
+    fn next(&self) -> (NextTick, bool) {
+        (self.next, false)
     }
-    fn start(&mut self, _msr: i32) {} // User による start/play 時にコールされる
+    fn start(&mut self, _at: AbsTick) {} // User による start/play 時にコールされる
     /// User による stop 時にコールされる
     fn stop(&mut self, _estk: &mut ElapseStack) {
-        self.next_tick = 0;
-        self.next_msr = FULL;
+        self.next = NextTick::Finished;
         self.destroy = true;
     }
     /// 再生データを消去
     fn clear(&mut self, _estk: &mut ElapseStack) {
         self.play_counter = 0;
         self.last_note = INVALID as i16;
-        self.next_msr = 0;
-        self.next_tick = 0;
+        self.next = NextTick::At(AbsTick::new(0));
     }
     fn rcv_sp(&mut self, _msg: ElapseMsg, _msg_data: u8) {}
     /// 自クラスが役割を終えた時に True を返す
@@ -338,32 +325,24 @@ impl Elapse for ClusterPattern {
         if ntcrnt_.msr > self.notational_msr
             || ntcrnt_.tick_in_msr >= self.whole_tick + self.ptn_tick
         {
-            self.next_msr = FULL;
+            self.next = NextTick::Finished;
             self.destroy = true;
         } else if ntcrnt_.tick_in_msr >= self.notational_tick {
             self.notational_tick = self.generate_event(&ntcrnt_, estk);
             if self.notational_tick == END_OF_DATA {
-                self.next_msr = FULL;
+                self.next = NextTick::Finished;
                 self.destroy = true;
             } else {
                 let mt = CrntTick {
+                    tick: self.notational_top + self.notational_tick,
                     msr: self.notational_msr,
                     tick_in_msr: self.notational_tick,
                     tick_for_onemsr: ntcrnt_.tick_for_onemsr,
                     ..Default::default()
                 };
-                // FloatingTick を使って、次に呼ばれる実際の小節とTickを計算する
-                if let Some(rlcrnt_) = self.flt.convert_to_real(&mt) {
-                    //println!(
-                    //    "  |__ ClusterPtn: next_msr/tick: {}/{}, crnt_msr/tick: {}/{}, ntcrnt_msr/tick:{}/{}",
-                    //    rlcrnt_.msr, rlcrnt_.tick, crnt_.msr, crnt_.tick, ntcrnt_.msr, ntcrnt_.tick
-                    //);
-                    self.next_msr = rlcrnt_.msr;
-                    self.next_tick = rlcrnt_.tick_in_msr;
-                } else {
-                    self.next_msr = mt.msr;
-                    self.next_tick = mt.tick_in_msr;
-                }
+                // FloatingTick を使って、次に呼ばれる実際の時点を計算する
+                let real = self.flt.convert_to_real(&mt).unwrap_or(mt.tick);
+                self.next = NextTick::At(real);
             }
         }
     }

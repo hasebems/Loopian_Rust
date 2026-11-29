@@ -152,8 +152,14 @@ impl Pair {
             });
         }
         if self.compare_old {
-            assert_eq!(rn, ro, "gen_tick() {at}");
-            self.compare(at);
+            let co = self.old.get_crnt_tick();
+            if co.tick_in_msr >= co.tick_for_onemsr {
+                // 前の TickGen は、小節の終わりで小節内 tick が小節の長さに届くことがあり、そのとき
+                // ありえない拍（4/4 の 5 拍目）の拍頭と表示を出していた。新しい方は小節の中に収めるので出さない
+            } else {
+                assert_eq!(rn, ro, "gen_tick() {at}");
+                self.compare(at);
+            }
         }
         self.check_abs_tick(at);
     }
@@ -174,13 +180,14 @@ impl Pair {
                 cn.msr,
                 cn.tick_in_msr,
                 cn.tick_for_onemsr,
-                cn.imaginary_tick
+                // 新しい方は絶対 tick で、小節の中に収めている（ステップ 2）
+                cn.imaginary_tick.map(|t| t - cn.tick)
             ),
             (
                 co.msr,
                 co.tick_in_msr,
                 co.tick_for_onemsr,
-                co.imaginary_tick
+                co.imaginary_tick.map(|i| i.min(co.tick_for_onemsr - 1))
             ),
             "get_crnt_tick() {at}"
         );
@@ -214,6 +221,12 @@ impl Pair {
         }
         // 小節頭で拍子が反映されたあとの長さが、その小節の長さ
         self.msr_len.insert(msr, cn.tick_for_onemsr);
+        // 小節内 tick は小節の長さ未満（そうでないと、絶対 tick が次の小節頭に届き、小節番号と食い違う）
+        assert!(
+            (0..cn.tick_for_onemsr).contains(&cn.tick_in_msr),
+            "tick_in_msr {} {at}",
+            cn.tick_in_msr
+        );
         assert_eq!(
             cn.tick,
             AbsTick::new(self.tops[&msr] + cn.tick_in_msr),

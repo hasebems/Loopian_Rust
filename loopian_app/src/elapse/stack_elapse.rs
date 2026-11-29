@@ -17,6 +17,7 @@ use super::elapse_base::*;
 use super::elapse_flow::Flow;
 use super::elapse_part::Part;
 use super::elapse_pedal::PedalPart;
+use super::elapse_queue::ElapseQueue;
 use super::tickgen::{CrntTick, RitType, TickGen};
 use crate::common::lpnlib::{ElpsMsg::*, *};
 use crate::elapse_loop::elapse_loop_phr::PhraseLoop;
@@ -28,6 +29,15 @@ pub enum SameKeyState {
     More,    //  まだある
     Last,    //  これが最後
     Nothing, //  もうない
+}
+
+//*******************************************************************
+//          Elapse の登録と、次に呼ぶ予定
+//*******************************************************************
+/// elapse_vec に入れる Elapse。seq は入れた順の番号で、同じ時点・同じ優先度のときの順番になる
+struct ElpsSlot {
+    seq: u64,
+    elps: Rc<RefCell<dyn Elapse>>,
 }
 
 //*******************************************************************
@@ -56,7 +66,9 @@ pub struct ElapseStack {
     piano_part: Vec<Rc<RefCell<Part>>>, // Part Instance が繋がれた Vec
     pedal_part: Vec<Rc<RefCell<PedalPart>>>,
     violin_part: Vec<Rc<RefCell<Part>>>, // Violin Part Instance が繋がれた Vec
-    elapse_vec: Vec<Rc<RefCell<dyn Elapse>>>, // dyn Elapse Instance が繋がれた Vec
+    elapse_vec: Vec<ElpsSlot>,           // dyn Elapse Instance が繋がれた Vec
+    next_seq: u64,                       // 次に elapse_vec に入れる Elapse の seq
+    queue: ElapseQueue,                  // 次に呼ぶ予定
     key_map: [[i32; (MAX_NOTE_NUMBER - MIN_NOTE_NUMBER + 1) as usize]; MAX_MIDI_CHANNELS],
     limit_for_deb: i32,
     part_ui_old: [bool; MAX_KBD_PART + MAX_VIOLIN_PART],
@@ -125,6 +137,15 @@ impl ElapseStack {
         elapse_vec.push(pt as Rc<RefCell<dyn Elapse>>);
 
         let (rx_hndr, tx_ctrl) = gen_midirx_thread();
+        let next_seq = elapse_vec.len() as u64;
+        let elapse_vec = elapse_vec
+            .into_iter()
+            .enumerate()
+            .map(|(i, elps)| ElpsSlot {
+                seq: i as u64,
+                elps,
+            })
+            .collect();
         Self {
             ui_hndr,
             rx_hndr,
@@ -143,20 +164,25 @@ impl ElapseStack {
             pedal_part,
             violin_part,
             elapse_vec,
+            next_seq,
+            queue: ElapseQueue::new(),
             key_map: [[0; (MAX_NOTE_NUMBER - MIN_NOTE_NUMBER + 1) as usize]; MAX_MIDI_CHANNELS],
             limit_for_deb: 0,
             part_ui_old: [false; MAX_KBD_PART + MAX_VIOLIN_PART],
         }
     }
     pub fn add_elapse(&mut self, elps: Rc<RefCell<dyn Elapse>>) {
-        self.elapse_vec.push(elps);
+        let seq = self.next_seq;
+        self.next_seq += 1;
+        self.schedule(seq, Rc::clone(&elps));
+        self.elapse_vec.push(ElpsSlot { seq, elps });
     }
     pub fn _del_elapse(&mut self, search_id: ElapseId) {
         // 呼ぶとエラーが出る
         if let Some(remove_index) = self
             .elapse_vec
             .iter()
-            .position(|x| x.borrow().id() == search_id)
+            .position(|x| x.elps.borrow().id() == search_id)
         {
             self.elapse_vec.remove(remove_index);
         }
@@ -244,23 +270,22 @@ impl ElapseStack {
             // fermata 中は tick と時間の関係が変わるため休まない
             return Duration::ZERO;
         }
-        let (tick_for_onemsr, tick_for_beat) = self.tg.get_beat_tick();
-        let crnt_tick = crnt_.msr as i64 * tick_for_onemsr as i64 + crnt_.tick_in_msr as i64;
+        let tick_for_beat = self.tg.get_beat_tick().1;
 
         // 次の拍頭（拍頭・小節頭の処理があるため）
-        let mut ticks_to_next = (tick_for_beat - crnt_.tick_in_msr % tick_for_beat) as i64;
-        // 各 Elapse Obj. の次のイベント
-        for elps in self.elapse_vec.iter() {
-            let (msr, tick, _floating) = elps.borrow().next();
-            let next_tick = msr as i64 * tick_for_onemsr as i64 + tick as i64;
-            ticks_to_next = ticks_to_next.min(next_tick - crnt_tick);
+        let mut next = self.tg.meter_map().next_beat_top(crnt_.tick);
+        // 各 Elapse Obj. の次のイベント（キューの先頭が一番早い）
+        if let Some(t) = self.queue.earliest() {
+            next = next.min(t);
         }
+        let ticks_to_next = next - crnt_.tick;
         if ticks_to_next <= 0 {
             return Duration::ZERO; // すでに処理すべきイベントがある
         }
 
         // 現在のテンポで時間に換算する
-        let bpm = self.tg.get_real_bpm().max(1) as f64 * self.tg.get_bpm_rate().max(1) as f64 / 100.0;
+        let bpm =
+            self.tg.get_real_bpm().max(1) as f64 * self.tg.get_bpm_rate().max(1) as f64 / 100.0;
         let sec_to_next = ticks_to_next as f64 * 60.0 / (bpm * tick_for_beat as f64);
         if sec_to_next < Self::NO_WAIT_THRESHOLD_SEC {
             Duration::ZERO
@@ -272,9 +297,14 @@ impl ElapseStack {
         self.crnt_time = Instant::now();
 
         // message 受信処理
+        let received = msg.is_ok();
         if self.handle_msg(msg) {
             self.send_msg_to_rx(ElpsMsg::Ctrl(MsgCtrl::Quit));
             return true;
+        }
+        if received {
+            // message で Elapse の予定が変わることがある（早まることもある）ので、入れ直す
+            self.reschedule_all();
         }
 
         //  新tick計算
@@ -311,7 +341,9 @@ impl ElapseStack {
         self.update_gui();
 
         //　MIDI Rx処理
-        self.check_rcv_midi(&crnt_);
+        if self.check_rcv_midi(&crnt_) {
+            self.reschedule_all();
+        }
 
         if self.during_play {
             //  Elapse の処理
@@ -379,29 +411,33 @@ impl ElapseStack {
         self.update_gui_at_msrtop();
     }
     fn play_elapse(&mut self, crnt_: &CrntTick) {
-        // すべての Elapse Obj. のうち、現在の measure/tick より前のイベントを持つものを処理する
+        // すべての Elapse Obj. のうち、現在の時点までのイベントを持つものを処理する
         let mut debcnt = 0;
-        while let Some(felps) = self.pick_up_first(crnt_) {
-            // 現measure/tick より前のイベントを持つ obj を返す
+        while let Some(sched) = self.queue.pick_up_first(crnt_) {
+            let felps = Rc::clone(&sched.elps);
+            // 現在の時点までのイベントを持つ obj を返す
             #[cfg(feature = "verbose")]
             {
                 let et = felps.borrow().id();
-                let mt = felps.borrow().next();
+                let mt = self.msr_tick_of(felps.borrow().next().0);
                 println!(
                     "<{:>02}:{:>04}> pid: {:?}, sid: {:?}, type: {:?}, nmsr: {:?}, ntick: {:?}",
                     crnt_.msr, crnt_.tick_in_msr, et.pid, et.sid, et.elps_type, mt.0, mt.1
                 );
             }
             felps.borrow_mut().process(crnt_, self);
+            // process() で次の時点が変わるので、入れ直す
+            self.schedule(sched.seq, Rc::clone(&felps));
             debcnt += 1;
             if debcnt > 80 {
                 // 50個以上のイベントがあったら、何かがおかしい
+                let mt = self.msr_tick_of(felps.borrow().next().0);
                 println!(
                     "Too many events! cnt: {}, id: {:?}, nmsr: {:?}, ntick: {:?}",
                     debcnt,
                     felps.borrow().id(),
-                    felps.borrow().next().0,
-                    felps.borrow().next().1
+                    mt.0,
+                    mt.1
                 );
             }
             assert!(debcnt < 100, "Last ID:{:?}", felps.borrow().id()); // ERR_SE10
@@ -496,15 +532,17 @@ impl ElapseStack {
             println!("Something happened on MPSC To MIDIRx! {}", e);
         }
     }
-    fn check_rcv_midi(&mut self, crnt_: &CrntTick) {
+    /// MIDI を受信したら true を返す
+    fn check_rcv_midi(&mut self, crnt_: &CrntTick) -> bool {
         match self.rx_hndr.try_recv() {
             Ok(rxmsg) => {
                 if let MIDIRx(sts, nt, vel, extra) = rxmsg {
                     self.rcv_midi_msg(crnt_, sts, nt, vel, extra);
                 }
+                true
             }
-            Err(TryRecvError::Disconnected) => {} // Wrong!
-            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => false, // Wrong!
+            Err(TryRecvError::Empty) => false,
         }
     }
     fn rcv_midi_msg(&mut self, crnt_: &CrntTick, sts: u8, nt: u8, vel: u8, ex: u8) {
@@ -564,9 +602,11 @@ impl ElapseStack {
         } else {
             0
         };
-        for elps in self.elapse_vec.iter() {
-            elps.borrow_mut().start(start_msr);
+        let at = self.tg.meter_map().msr_top(start_msr);
+        for slot in self.elapse_vec.iter() {
+            slot.elps.borrow_mut().start(at);
         }
+        self.reschedule_all();
         self.send_msg_to_rx(ElpsMsg::Ctrl(MsgCtrl::Start));
         #[cfg(feature = "verbose")]
         println!("<Start Playing! in stack_elapse> M:{}", start_msr);
@@ -583,15 +623,16 @@ impl ElapseStack {
         self.tg.stop();
         self.fine_stock = None;
         self.last_crnt_tick = CrntTick::reset(self.last_crnt_tick.tick_for_onemsr);
-        let stop_vec = self.elapse_vec.to_vec();
+        let stop_vec = self.elapse_list();
         for elps in stop_vec.iter() {
             elps.borrow_mut().stop(self);
         }
         // destroy flag の立った elapse obj.を回収
         self.destroy_finished_elps();
+        self.queue.clear();
     }
     fn clear_elapse(&mut self) {
-        let clear_vec = self.elapse_vec.to_vec();
+        let clear_vec = self.elapse_list();
         for elps in clear_vec.iter() {
             elps.borrow_mut().clear(self);
         }
@@ -809,45 +850,29 @@ impl ElapseStack {
     //*******************************************************************
     //      Pick out playable
     //*******************************************************************
-    fn pick_up_first(&self, crnt_: &CrntTick) -> Option<Rc<RefCell<dyn Elapse>>> {
-        let mut first: Option<Rc<RefCell<dyn Elapse>>> = None;
-        for elps in self.elapse_vec.iter() {
-            let (msr, tick, floating) = elps.borrow().next();
-            if Self::timing_condition(crnt_, msr, tick, floating) {
-                // 現在のタイミングより前のイベントがあれば
-                if let Some(felps) = first.clone() {
-                    let (msrx, tickx, _floating) = felps.borrow().next();
-                    if (msr < msrx)
-                        || ((msr == msrx) && (tick < tickx))
-                        || ((msr == msrx)
-                            && (tick == tickx)
-                            && (felps.borrow().prio() > elps.borrow().prio()))
-                    {
-                        first = Some(elps.clone());
-                    }
-                } else {
-                    first = Some(elps.clone());
-                }
-            }
-        }
-        first
+    /// Elapse を、今の next() でキューに入れる
+    fn schedule(&mut self, seq: u64, elps: Rc<RefCell<dyn Elapse>>) {
+        self.queue.schedule(seq, elps);
     }
-    /// 再生タイミングを超えたら true を返す
-    fn timing_condition(crnt_: &CrntTick, msr: i32, tick: i32, floating: bool) -> bool {
-        let normal = (msr < crnt_.msr) || (msr == crnt_.msr && tick <= crnt_.tick_in_msr);
-        if let Some(itick) = crnt_.imaginary_tick {
-            if floating {
-                (msr < crnt_.msr) || (msr == crnt_.msr && tick <= itick)
-            } else {
-                normal
-            }
-        } else {
-            normal
+    /// すべての Elapse を、今の next() でキューに入れ直す
+    fn reschedule_all(&mut self) {
+        self.queue
+            .reschedule_all(self.elapse_vec.iter().map(|s| (s.seq, Rc::clone(&s.elps))));
+    }
+    fn elapse_list(&self) -> Vec<Rc<RefCell<dyn Elapse>>> {
+        self.elapse_vec.iter().map(|s| Rc::clone(&s.elps)).collect()
+    }
+    /// デバッグ表示用の (小節, 小節内 tick)
+    fn msr_tick_of(&self, next: NextTick) -> (i32, i32) {
+        match next {
+            NextTick::At(t) => self.tg.meter_map().to_msr_tick(t),
+            NextTick::Finished => (FULL, 0),
         }
     }
     fn destroy_finished_elps(&mut self) {
         // 残りの順番は変えずに、終わったものだけを一度の走査で取り除く
-        self.elapse_vec.retain(|elps| !elps.borrow().destroy_me());
+        self.elapse_vec
+            .retain(|slot| !slot.elps.borrow().destroy_me());
     }
     //*******************************************************************
     //      Update GUI

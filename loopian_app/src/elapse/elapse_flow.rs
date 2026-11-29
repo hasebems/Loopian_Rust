@@ -8,6 +8,7 @@ use std::rc::Rc;
 
 use super::elapse_base::*;
 use super::elapse_note::*;
+use super::meter_map::AbsTick;
 use super::stack_elapse::ElapseStack;
 use super::tickgen::CrntTick;
 use crate::cmd::txt2seq_cmps::*;
@@ -47,8 +48,7 @@ pub struct Flow {
     // for super's member
     during_play: bool,
     destroy: bool,
-    next_msr: i32,  //   次に呼ばれる小節番号が保持される
-    next_tick: i32, //   次に呼ばれるTick数が保持される
+    next: NextTick, //   次に呼ばれる時点（小節頭）
 }
 
 impl Flow {
@@ -77,8 +77,7 @@ impl Flow {
             // for super's member
             during_play,
             destroy: false,
-            next_msr: 1,
-            next_tick: 0,
+            next: NextTick::At(AbsTick::new(0)),
         }))
     }
     /// Flow オブジェクトを消滅させ、MIDI IN による発音を終了
@@ -146,12 +145,12 @@ impl Flow {
         } else {
             // 再生中
             if note_on {
-                let (msr, tick) = if !self.note_stock.is_empty() {
+                let at = if !self.note_stock.is_empty() {
                     self.calculate_tick(crnt_)
                 } else {
-                    (crnt_.msr, crnt_.tick_in_msr)
+                    crnt_.tick
                 };
-                self.note_on_flow(estk_, crnt_, locate, vel, (msr, tick));
+                self.note_on_flow(estk_, crnt_, locate, vel, at);
             } else if note_off {
                 self.note_off_flow(estk_, locate);
             }
@@ -188,21 +187,10 @@ impl Flow {
             estk_.midi_out_flow(status, real_note + self.keynote, 0x40);
         }
     }
-    fn calculate_tick(&self, crnt_: &CrntTick) -> (i32, i32) {
-        let (msr, tick) = {
-            let msr: i32;
-            let tick: i32;
-            let tk = (crnt_.tick_in_msr / self.tick_resolution + 1) * self.tick_resolution;
-            if tk >= crnt_.tick_for_onemsr {
-                msr = crnt_.msr + 1;
-                tick = tk - crnt_.tick_for_onemsr;
-            } else {
-                msr = crnt_.msr;
-                tick = tk;
-            }
-            (msr, tick)
-        };
-        (msr, tick)
+    /// 小節の中で tick_resolution に揃えた、次の時点
+    fn calculate_tick(&self, crnt_: &CrntTick) -> AbsTick {
+        let tk = (crnt_.tick_in_msr / self.tick_resolution + 1) * self.tick_resolution;
+        crnt_.tick + (tk - crnt_.tick_in_msr)
     }
     fn note_on_flow(
         &mut self,
@@ -210,7 +198,7 @@ impl Flow {
         crnt_: &CrntTick,
         locate: u8,
         vel: i16,
-        tk: (i32, i32),
+        at: AbsTick,
     ) {
         let real_note = self.detect_real_note(estk, crnt_, locate as i16);
         let last = self.note_stock.len();
@@ -229,12 +217,6 @@ impl Flow {
             trns: TrnsType::NoTrns,
             artic: 100,
         };
-        let evt_tick = CrntTick {
-            msr: tk.0,
-            tick_in_msr: tk.1,
-            tick_for_onemsr: crnt_.tick_for_onemsr,
-            ..Default::default()
-        };
         let nt = create_note(
             self.inst_part,
             (crnt_.msr * crnt_.tick_for_onemsr + crnt_.tick_in_msr) as u32, //  unique number
@@ -242,7 +224,13 @@ impl Flow {
             NoteParam::new(
                 &ev,
                 deb_txt!(" Pt:{} Flow:{}", self.id.pid, self.id.sid),
-                (self.keynote, evt_tick, self.inst_part, true),
+                (
+                    self.keynote,
+                    at,
+                    crnt_.tick_for_onemsr,
+                    self.inst_part,
+                    true,
+                ),
             ),
             0,
         );
@@ -327,12 +315,12 @@ impl Elapse for Flow {
     fn prio(&self) -> u32 {
         self.priority
     }
-    /// 次に呼ばれる小節番号、Tick数を返す
-    fn next(&self) -> (i32, i32, bool) {
-        (self.next_msr, self.next_tick, false)
+    /// 次に呼ばれる時点を返す
+    fn next(&self) -> (NextTick, bool) {
+        (self.next, false)
     }
     /// User による start/play 時にコールされる
-    fn start(&mut self, _msr: i32) {
+    fn start(&mut self, _at: AbsTick) {
         self.during_play = true;
     }
     /// User による stop 時にコールされる
@@ -342,14 +330,13 @@ impl Elapse for Flow {
     /// 再生データを消去
     fn clear(&mut self, _estk: &mut ElapseStack) {}
     /// 再生 msr/tick に達したらコールされる
-    fn process(&mut self, crnt_: &CrntTick, _estk: &mut ElapseStack) {
+    fn process(&mut self, crnt_: &CrntTick, estk: &mut ElapseStack) {
         if crnt_.msr != self.old_msr_tick.msr {
             // 小節が変わった
             self.check_destroy();
         }
         self.old_msr_tick = *crnt_;
-        self.next_msr = crnt_.msr + 1;
-        self.next_tick = 0;
+        self.next = NextTick::At(estk.tg().meter_map().next_msr_top(crnt_.tick));
     }
     /// 特定 elapse に message を送る
     fn rcv_sp(&mut self, _msg: ElapseMsg, _msg_data: u8) {}

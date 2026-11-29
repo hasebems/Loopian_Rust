@@ -116,7 +116,6 @@ impl MeterMap {
         seg.start_tick + (seg.msr_offset(t) + 1) * seg.tick_for_onemsr
     }
     /// t より後の最初の拍頭
-    #[allow(dead_code)] // ステップ 2 の next_wait で使う
     pub fn next_beat_top(&self, t: AbsTick) -> AbsTick {
         let seg = self.seg_at(t);
         // 1 小節は拍の整数倍なので、区間の頭からの拍の数え方は小節頭でずれない

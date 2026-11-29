@@ -630,7 +630,10 @@ impl PhrLoopManager {
             self.gen_phr_alternately(crnt_, estk, pbp, Some(phr_now.begin_phr));
             // 新しい Phrase を早送りする
             if let Some(phr_nxt) = self.crnt_phr() {
-                phr_nxt.phrase.borrow_mut().set_forward(crnt_, elapsed_msr);
+                phr_nxt
+                    .phrase
+                    .borrow_mut()
+                    .set_forward(crnt_, elapsed_msr, estk.tg().meter_map());
             }
         }
     }

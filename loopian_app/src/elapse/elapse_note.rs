@@ -9,6 +9,7 @@ use rand_distr::Normal;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use super::meter_map::AbsTick;
 use super::stack_elapse::ElapseStack;
 use super::tickgen::CrntTick;
 use super::{elapse_base::*, stack_elapse};
@@ -39,7 +40,8 @@ pub struct NoteParam<'a> {
     ev: &'a NoteEvt,
     keynote: u8,
     _deb_txt: String,
-    evt_tick: CrntTick, // イベントが発生する小節とTick {msr, tick_in_msr, tick_for_onemsr, None}
+    evt_tick: AbsTick,    // イベントが発生する絶対 tick
+    tick_for_onemsr: i32, // イベントを作ったときの 1 小節の tick 数
     inst_part: InstPart,
     flow: bool,
 }
@@ -47,15 +49,16 @@ impl<'a> NoteParam<'a> {
     pub fn new(
         ev: &'a NoteEvt,
         _deb_txt: String,
-        prmset: (u8, CrntTick, InstPart, bool), // (keynote,evt_tick,inst_part,flow)
+        prmset: (u8, AbsTick, i32, InstPart, bool), // (keynote,evt_tick,tick_for_onemsr,inst_part,flow)
     ) -> Self {
         Self {
             ev,
             keynote: prmset.0,
             _deb_txt,
             evt_tick: prmset.1,
-            inst_part: prmset.2,
-            flow: prmset.3,
+            tick_for_onemsr: prmset.2,
+            inst_part: prmset.3,
+            flow: prmset.4,
         }
     }
 }
@@ -101,8 +104,7 @@ pub struct GenericNote<T: NoteType> {
     noteon_started: bool,
     destroy: bool,
     flow: bool,
-    next_msr: i32,
-    next_tick: i32,
+    next: NextTick,
     tick_for_onemsr: i32,
     inst_part: InstPart,
     _deb_txt: String,
@@ -148,9 +150,8 @@ impl<T: NoteType> GenericNote<T> {
             noteon_started: false,
             destroy: false,
             flow: prm.flow,
-            next_msr: prm.evt_tick.msr,
-            next_tick: prm.evt_tick.tick_in_msr,
-            tick_for_onemsr: prm.evt_tick.tick_for_onemsr,
+            next: NextTick::At(prm.evt_tick),
+            tick_for_onemsr: prm.tick_for_onemsr,
             inst_part: prm.inst_part,
             _deb_txt: prm._deb_txt,
             _phantom: std::marker::PhantomData,
@@ -186,12 +187,8 @@ impl<T: NoteType> GenericNote<T> {
     }
 
     fn timing_reached(&self, crnt_: &CrntTick) -> bool {
-        if let Some(itk) = crnt_.imaginary_tick {
-            (crnt_.msr == self.next_msr && itk >= self.next_tick) || (crnt_.msr > self.next_msr)
-        } else {
-            (crnt_.msr == self.next_msr && crnt_.tick_in_msr >= self.next_tick)
-                || (crnt_.msr > self.next_msr)
-        }
+        let now = crnt_.imaginary_tick.unwrap_or(crnt_.tick);
+        matches!(self.next, NextTick::At(t) if now >= t)
     }
 }
 
@@ -226,7 +223,7 @@ impl<T: NoteType> Note for GenericNote<T> {
 
     fn note_off(&mut self, estk: &mut ElapseStack) {
         self.destroy = true;
-        self.next_msr = FULL;
+        self.next = NextTick::Finished;
         // midi note off
         let midi_ch = midi_ch(self.inst_part);
         let snk = estk.dec_key_map(self.real_note, midi_ch);
@@ -262,12 +259,12 @@ impl<T: NoteType> Elapse for GenericNote<T> {
     fn prio(&self) -> u32 {
         self.priority
     }
-    /// 次に呼ばれる小節番号、Tick数を返す
-    fn next(&self) -> (i32, i32, bool) {
-        (self.next_msr, self.next_tick, true)
+    /// 次に呼ばれる時点を返す
+    fn next(&self) -> (NextTick, bool) {
+        (self.next, true)
     }
     /// User による start/play 時にコールされる
-    fn start(&mut self, _msr: i32) {}
+    fn start(&mut self, _at: AbsTick) {}
     /// User による stop 時にコールされる
     fn stop(&mut self, estk: &mut ElapseStack) {
         if self.noteon_started {
@@ -290,19 +287,13 @@ impl<T: NoteType> Elapse for GenericNote<T> {
                 if !self.noteon_started {
                     // illegal
                     self.destroy = true;
-                    self.next_msr = FULL;
+                    self.next = NextTick::Finished;
                     return;
                 }
-
-                let tk = crnt_.tick_for_onemsr;
-                let mut msrcnt = 0;
-                let mut off_tick = self.next_tick + self.duration;
-                while off_tick >= tk {
-                    off_tick -= tk;
-                    msrcnt += 1;
+                // note off は、note on の予定の時点から duration 後
+                if let NextTick::At(t) = self.next {
+                    self.next = NextTick::At(t + self.duration);
                 }
-                self.next_msr += msrcnt;
-                self.next_tick = off_tick;
             } else {
                 self.note_off(estk);
             }

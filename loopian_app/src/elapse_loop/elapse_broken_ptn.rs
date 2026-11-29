@@ -13,6 +13,7 @@ use crate::common::lpnlib::*;
 use crate::elapse::elapse_base::*;
 use crate::elapse::elapse_note::create_note;
 use crate::elapse::elapse_note::*;
+use crate::elapse::meter_map::AbsTick;
 use crate::elapse::stack_elapse::ElapseStack;
 use crate::elapse::tickgen::CrntTick;
 
@@ -45,8 +46,9 @@ pub struct BrokenPattern {
     whole_tick: i32,
     destroy: bool,
     first_msr_num: i32,
-    next_msr: i32,  //   次に呼ばれる小節番号が保持される
-    next_tick: i32, //   次に呼ばれるTick数が保持される
+    msr_top: AbsTick, //   パターンを鳴らす小節の頭
+    next_tick: i32,   //   次に呼ばれる小節内の Tick 数
+    next: NextTick,   //   次に呼ばれる時点
 }
 impl BrokenPattern {
     pub fn new(
@@ -55,7 +57,7 @@ impl BrokenPattern {
         part: u32, // loop pid
         keynote: u8,
         inst_part: InstPart,
-        msr: i32, // crnt_msr
+        (msr, msr_top): (i32, AbsTick), // (crnt_msr, その小節の頭)
         (ptn, ana, artic_rate, phrase_amp): (BrkPatternEvt, &[AnaEvt], i32, i16),
         //        ptn: BrkPatternEvt,
         //        ana: &[AnaEvt],
@@ -96,8 +98,9 @@ impl BrokenPattern {
             whole_tick: ptn.dur as i32,
             destroy: false,
             first_msr_num: msr,
-            next_msr: msr,
+            msr_top,
             next_tick: 0,
+            next: NextTick::At(msr_top),
         }))
     }
     fn generate_event(&mut self, crnt_: &CrntTick, estk: &mut ElapseStack) -> i32 {
@@ -239,14 +242,10 @@ impl BrokenPattern {
             crnt_ev.dur = ((old * self.artic_rate) / 100) as i16;
         }
 
-        let mut evt_tick = CrntTick {
-            msr: self.first_msr_num,
-            tick_in_msr: self.ptn_tick + self.ptn_each_dur * (self.play_counter as i32),
-            tick_for_onemsr: estk.tg().get_beat_tick().0,
-            ..Default::default()
-        };
-        (evt_tick.msr, evt_tick.tick_in_msr) =
-            self.flt.disperse_tick(&evt_tick, estk.tg().get_bpm());
+        let evt_tick = self.flt.disperse_tick(
+            self.msr_top + self.ptn_tick + self.ptn_each_dur * (self.play_counter as i32),
+            estk.tg().get_bpm(),
+        );
         let nt = create_note(
             self.inst_part,
             self.play_counter as u32, //  read pointer
@@ -254,7 +253,13 @@ impl BrokenPattern {
             NoteParam::new(
                 &crnt_ev,
                 deb_txt!(" / Pt:{} Lp:{}", self.part, self.id.sid),
-                (self.keynote, evt_tick, self.inst_part, false),
+                (
+                    self.keynote,
+                    evt_tick,
+                    estk.tg().get_beat_tick().0,
+                    self.inst_part,
+                    false,
+                ),
             ),
             self.phrase_amp,
         );
@@ -274,23 +279,23 @@ impl Elapse for BrokenPattern {
     fn prio(&self) -> u32 {
         self.priority
     }
-    /// 次に呼ばれる小節番号、Tick数を返す
-    fn next(&self) -> (i32, i32, bool) {
-        (self.next_msr, self.next_tick, false)
+    /// 次に呼ばれる時点を返す
+    fn next(&self) -> (NextTick, bool) {
+        (self.next, false)
     }
-    fn start(&mut self, _msr: i32) {} // User による start/play 時にコールされる
+    fn start(&mut self, _at: AbsTick) {} // User による start/play 時にコールされる
     /// User による stop 時にコールされる
     fn stop(&mut self, _estk: &mut ElapseStack) {
         self.next_tick = 0;
-        self.next_msr = FULL;
+        self.next = NextTick::Finished;
         self.destroy = true;
     }
     /// 再生データを消去
     fn clear(&mut self, _estk: &mut ElapseStack) {
         self.play_counter = 0;
         self.last_note = INVALID as i16;
-        self.next_msr = 0;
         self.next_tick = 0;
+        self.next = NextTick::At(AbsTick::new(0));
     }
     fn rcv_sp(&mut self, _msg: ElapseMsg, _msg_data: u8) {}
     /// 自クラスが役割を終えた時に True を返す
@@ -303,16 +308,17 @@ impl Elapse for BrokenPattern {
             return;
         }
 
-        if crnt_.msr > self.next_msr || crnt_.tick_in_msr >= self.whole_tick + self.ptn_tick {
-            self.next_msr = FULL;
+        if crnt_.msr > self.first_msr_num || crnt_.tick_in_msr >= self.whole_tick + self.ptn_tick {
+            self.next = NextTick::Finished;
             self.destroy = true;
         } else if crnt_.tick_in_msr >= self.next_tick {
             let next_tick = self.generate_event(crnt_, estk);
             if next_tick == END_OF_DATA {
-                self.next_msr = FULL;
+                self.next = NextTick::Finished;
                 self.destroy = true;
             } else {
                 self.next_tick = next_tick;
+                self.next = NextTick::At(self.msr_top + next_tick);
             }
         }
     }

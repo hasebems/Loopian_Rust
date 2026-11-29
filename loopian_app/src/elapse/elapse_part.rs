@@ -8,6 +8,7 @@ use std::rc::Rc;
 
 use super::elapse_base::*;
 use super::elapse_flow::Flow;
+use super::meter_map::AbsTick;
 use super::stack_elapse::ElapseStack;
 use super::tickgen::CrntTick;
 use crate::common::lpnlib::*;
@@ -32,8 +33,7 @@ pub struct Part {
     inst_part: InstPart,
     during_play: bool,
     keynote: u8,
-    next_msr: i32,
-    next_tick: i32,
+    next: NextTick, // 次に呼ばれる時点（小節頭）
     pm: PhrLoopManager,
     cm: CmpsLoopMediator,
     flow: Option<Rc<RefCell<Flow>>>,
@@ -58,8 +58,7 @@ impl Part {
             inst_part,
             during_play: false,
             keynote: 0,
-            next_msr: 0,
-            next_tick: 0,
+            next: NextTick::At(AbsTick::new(0)),
             pm: PhrLoopManager::new(inst_part),
             cm: CmpsLoopMediator::new(),
             flow,
@@ -170,16 +169,15 @@ impl Elapse for Part {
     fn prio(&self) -> u32 {
         self.priority
     }
-    /// 次に呼ばれる小節番号、Tick数を返す
-    fn next(&self) -> (i32, i32, bool) {
-        (self.next_msr, self.next_tick, false)
+    /// 次に呼ばれる時点を返す
+    fn next(&self) -> (NextTick, bool) {
+        (self.next, false)
     }
-    /// User による start/play 時にコールされる msr:開始小節番号
-    fn start(&mut self, msr: i32) {
+    /// User による start/play 時にコールされる at:開始小節の頭
+    fn start(&mut self, at: AbsTick) {
         self.during_play = true;
         self.start_flag = true;
-        self.next_msr = msr;
-        self.next_tick = 0;
+        self.next = NextTick::At(at);
         self.cm.start();
         self.pm.start();
     }
@@ -206,9 +204,6 @@ impl Elapse for Part {
             self.check_variation(crnt_);
             self.pm.msrtop(crnt_, estk, pbp);
             self.start_flag = false;
-            // 小節最後の tick をセット
-            self.next_msr += 1;
-            self.next_tick = 0;
         } else {
             // 小節先頭
             self.cm.msrtop(crnt_, estk, pbp);
@@ -217,10 +212,9 @@ impl Elapse for Part {
             self.check_variation(&future);
             self.pm.msrtop(crnt_, estk, pbp);
             self.sync_next_msr_flag = false;
-            // 次の小節の頭をセット
-            self.next_msr += 1;
-            self.next_tick = 0;
         }
+        // 次の小節の頭をセット
+        self.next = NextTick::At(estk.tg().meter_map().next_msr_top(crnt_.tick));
     }
     fn rcv_sp(&mut self, _msg: ElapseMsg, _msg_data: u8) {}
     /// 静的に存在するので、destroy はしない

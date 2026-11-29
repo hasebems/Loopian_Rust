@@ -19,7 +19,7 @@ pub struct CrntTick {
     pub msr: i32,
     pub tick_in_msr: i32,
     pub tick_for_onemsr: i32,
-    pub imaginary_tick: Option<i32>, // Fermata の時に進む tick (実際には進まない)
+    pub imaginary_tick: Option<AbsTick>, // Fermata の時に floating な Elapse だけが使う tick
 }
 impl Default for CrntTick {
     fn default() -> Self {
@@ -48,23 +48,6 @@ impl CrntTick {
             tick_for_onemsr,
             ..Default::default()
         }
-    }
-    pub fn set(msr: i32) -> Self {
-        Self {
-            msr,
-            tick_in_msr: 0,
-            tick_for_onemsr: DEFAULT_TICK_FOR_ONE_MEASURE,
-            ..Default::default()
-        }
-    }
-    pub fn _is_older_than(&self, other: &CrntTick) -> bool {
-        self.msr < other.msr || (self.msr == other.msr && self.tick_in_msr < other.tick_in_msr)
-    }
-    pub fn _is_same_or_older_than(&self, other: &CrntTick) -> bool {
-        self.msr <= other.msr || (self.msr == other.msr && self.tick_in_msr <= other.tick_in_msr)
-    }
-    pub fn _is_same_as(&self, other: &CrntTick) -> bool {
-        self.msr == other.msr && self.tick_in_msr == other.tick_in_msr
     }
 }
 
@@ -272,8 +255,13 @@ impl TickGen {
             self.crnt_msr = self.meter_map.to_msr_tick(raw_tick).0;
             let raw_tick_inmsr = (self.base_tick - self.meter_map.msr_top(self.crnt_msr)) as f64
                 + self.tick_from_base;
-            self.crnt_tick_inmsr = self.covert_to_elastic_tick(raw_tick_inmsr);
-            self.crnt_tick = self.meter_map.msr_top(self.crnt_msr) + self.crnt_tick_inmsr;
+            // 小節番号は切り捨てで決まるが、小節内 tick は四捨五入（と elastic）で出すので、
+            // 小節の終わりで小節の長さに届くことがある。届くと絶対 tick が次の小節頭になり、
+            // 小節番号と食い違うので、小節の中に収める
+            let top = self.meter_map.msr_top(self.crnt_msr);
+            let len = self.meter_map.msr_top(self.crnt_msr + 1) - top;
+            self.crnt_tick_inmsr = self.covert_to_elastic_tick(raw_tick_inmsr).min(len - 1);
+            self.crnt_tick = top + self.crnt_tick_inmsr;
             if self.rit_pending && self.is_over(self.start_mt) {
                 self.start_rit(self.crnt_time);
             }
@@ -306,7 +294,11 @@ impl TickGen {
                 msr,
                 tick_in_msr: self.crnt_tick_inmsr,
                 tick_for_onemsr: self.tick_for_onemsr,
-                imaginary_tick: Some(self.fermata_tick_inmsr),
+                // fermata は小節の中で止まるので、次の小節頭には届かせない
+                // （次の小節以降のイベントは fermata の間は起きない）
+                imaginary_tick: Some(
+                    self.crnt_tick + self.fermata_tick_inmsr.min(self.tick_for_onemsr - 1),
+                ),
             }
         } else {
             CrntTick {
@@ -355,6 +347,9 @@ impl TickGen {
     }
     pub fn get_meter(&self) -> Meter {
         self.meter
+    }
+    pub fn meter_map(&self) -> &MeterMap {
+        &self.meter_map
     }
     pub fn get_origin_time(&self) -> Instant {
         self.origin_time
