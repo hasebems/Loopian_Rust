@@ -3,7 +3,7 @@
 //  Released under the MIT license
 //  https://opensource.org/licenses/mit-license.php
 //
-use super::meter_map::{AbsTick, MeterMap};
+use super::meter_map::AbsTick;
 use super::stack_elapse::ElapseStack;
 use super::tickgen::CrntTick;
 
@@ -78,8 +78,6 @@ pub trait Elapse {
 //          Loop Struct
 //*******************************************************************
 pub trait Loop: Elapse {
-    fn destroy(&self) -> bool;
-    fn set_destroy(&mut self);
     fn first_msr_num(&self) -> i32;
     fn calc_serial_tick(&self, crnt_: &CrntTick) -> i32 {
         (crnt_.msr - self.first_msr_num()) * crnt_.tick_for_onemsr + crnt_.tick_in_msr
@@ -89,6 +87,4 @@ pub trait Loop: Elapse {
         let msr = self.first_msr_num() + srtick / crnt_.tick_for_onemsr;
         (msr, tick)
     }
-    /// Loopの途中から再生するための小節数を設定
-    fn set_forward(&mut self, crnt_: &CrntTick, elapsed_msr: i32, mm: &MeterMap);
 }

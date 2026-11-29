@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use super::elapse_base::*;
-use super::meter_map::{AbsTick, MeterMap};
+use super::meter_map::AbsTick;
 use super::stack_elapse::ElapseStack;
 use super::tickgen::CrntTick;
 use crate::common::lpnlib::*;
@@ -318,18 +318,8 @@ impl Elapse for PedalLoop {
     }
 }
 impl Loop for PedalLoop {
-    fn destroy(&self) -> bool {
-        self.destroy
-    }
-    fn set_destroy(&mut self) {
-        self.destroy = true;
-    }
     fn first_msr_num(&self) -> i32 {
         self.first_msr_num
-    }
-    /// Loopの途中から再生するための小節数を設定
-    fn set_forward(&mut self, crnt_: &CrntTick, elapsed_msr: i32, _mm: &MeterMap) {
-        self.first_msr_num = crnt_.msr - elapsed_msr;
     }
 }
 

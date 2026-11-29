@@ -3,21 +3,31 @@
 //  Released under the MIT license
 //  https://opensource.org/licenses/mit-license.php
 //
-pub type ChordEvtMap = Vec<Vec<Option<(ChordEvt, bool)>>>;
-pub type PedalEvtMap = Vec<Vec<Option<(PedalEvt, bool)>>>;
 use crate::cmd::txt2seq_cmps::*;
 use crate::common::lpnlib::*;
 use crate::elapse::elapse_part::PartBasicPrm;
 use crate::elapse::stack_elapse::ElapseStack;
 use crate::elapse::tickgen::CrntTick;
 
+/// 1 拍ごとに展開した和音（[msr][beat]）。(和音, その拍にイベントがあるか)
+type ChordGrid = Vec<Vec<Option<(ChordEvt, bool)>>>;
+
+/// 和音が変わる拍・イベントのある拍
+#[derive(Clone, Debug)]
+struct ChordPoint {
+    pos: (usize, usize), // ループ内の (小節, 拍)
+    chord: ChordEvt,
+    is_evt: bool, // この拍にイベントがある
+}
+
 //*******************************************************************
 //          Composition Loop Struct
 //*******************************************************************
 #[derive(Clone, Debug)]
 pub struct CompositionMap {
-    chord_map: ChordEvtMap,  // [msr][beat][num]
-    damper_map: PedalEvtMap, // [msr][beat][num]
+    // 和音は、ループ内の位置（小節, 拍）の昇順に、和音が変わる拍とイベントのある拍だけを持ち、二分探索で引く。
+    // 位置を拍番号で持つので、拍子が変わっても和音は同じ拍番号に残る
+    chord_list: Vec<ChordPoint>,
     vari_map: Vec<Option<i16>>,
 
     // for Composition
@@ -32,11 +42,9 @@ pub struct CompositionMap {
 }
 impl CompositionMap {
     pub fn new(evts: Vec<CmpEvt>, whole_tick: i32, max_msr: usize, max_beat: usize) -> Self {
-        let (chord_map, damper_map, vari_map) =
-            Self::unfold_chord_pedal_evt(evts, max_msr, max_beat, whole_tick);
+        let (grid, vari_map) = Self::unfold_chord_evt(evts, max_msr, max_beat, whole_tick);
         Self {
-            chord_map,
-            damper_map,
+            chord_list: Self::compress(&grid),
             vari_map,
             first_msr_num: 0,
             chord_name: String::new(),
@@ -48,35 +56,30 @@ impl CompositionMap {
             max_beat,
         }
     }
-    fn unfold_chord_pedal_evt(
+    fn unfold_chord_evt(
         evts: Vec<CmpEvt>,
         msr: usize,
         beat: usize,
         whole_tick: i32,
-    ) -> (ChordEvtMap, PedalEvtMap, Vec<Option<i16>>) {
+    ) -> (ChordGrid, Vec<Option<i16>>) {
         let mut chord_map = vec![vec![None; beat]; msr];
-        let mut pedal_map = vec![vec![None; beat]; msr];
         let mut vari_map = vec![None; msr];
         let tick_for_onemsr = whole_tick as usize / msr;
         let tick_for_onebeat = tick_for_onemsr / beat;
         let mut crnt_idx = 0;
         let mut last_chord = None;
-        let last_pedal: Option<PedalEvt> = None;
         let max_len = evts.len();
         // 1小節の中に、1拍ごとに分けて、イベントを展開する
-        for i in 0..msr {
-            let chd_m_map = &mut chord_map[i];
-            let ped_m_map = &mut pedal_map[i];
-            for j in 0..beat {
+        for (i, chd_m_map) in chord_map.iter_mut().enumerate() {
+            for (j, cell) in chd_m_map.iter_mut().enumerate() {
                 let crnt_tick = (i * tick_for_onemsr + j * tick_for_onebeat) as i16;
                 if crnt_idx < max_len && evts[crnt_idx].tick() <= crnt_tick {
                     // 同タイミングに複数イベントがある場合のため、loopにて処理
                     loop {
-                        let evt = evts[crnt_idx].clone();
-                        match evt {
+                        match &evts[crnt_idx] {
                             CmpEvt::Chord(cd) => {
-                                chd_m_map[j] = Some((cd.clone(), true));
-                                last_chord = Some(cd);
+                                *cell = Some((cd.clone(), true));
+                                last_chord = Some(cd.clone());
                             }
                             CmpEvt::Vari(v) => {
                                 vari_map[i] = Some(v.vari);
@@ -90,47 +93,62 @@ impl CompositionMap {
                             break;
                         }
                     }
-                } else {
-                    if let Some(ref evt) = last_chord {
-                        chd_m_map[j] = Some((evt.clone(), false));
-                    }
-                    if let Some(ref evt) = last_pedal {
-                        ped_m_map[j] = Some((evt.clone(), false));
-                    }
+                } else if let Some(ref evt) = last_chord {
+                    *cell = Some((evt.clone(), false));
                 }
             }
         }
         #[cfg(feature = "verbose")]
         println!("Unfolded Composition!");
-        (chord_map, pedal_map, vari_map)
+        (chord_map, vari_map)
     }
-    pub fn reunfold(&mut self, new_beat: i32, whole_tick: i32) {
-        // beat の変更に伴い、chord_map を再構築する
-        let mut new_chord_map = vec![vec![None; new_beat as usize]; self.max_msr];
-        let mut new_damper_map = vec![vec![None; new_beat as usize]; self.max_msr];
-        for i in 0..self.max_msr {
-            let chd_m_map = &mut new_chord_map[i];
-            let ped_m_map = &mut new_damper_map[i];
-            for j in 0..new_beat as usize {
-                if j >= self.max_beat {
-                    if let Some(ref e) = self.chord_map[i][self.max_beat - 1] {
-                        chd_m_map[j] = Some((e.0.clone(), e.1));
-                    }
-                    if let Some(ref e) = self.damper_map[i][self.max_beat - 1] {
-                        ped_m_map[j] = Some((e.0.clone(), e.1));
-                    }
-                } else {
-                    if let Some(ref evt) = self.chord_map[i][j].clone() {
-                        chd_m_map[j] = Some((evt.0.clone(), evt.1));
-                    }
-                    if let Some(ref evt) = self.damper_map[i][j].clone() {
-                        ped_m_map[j] = Some((evt.0.clone(), evt.1));
-                    }
+    /// 拍ごとの和音から、和音が変わる拍とイベントのある拍だけを取り出す
+    fn compress(grid: &ChordGrid) -> Vec<ChordPoint> {
+        let mut list: Vec<ChordPoint> = Vec::new();
+        for (i, row) in grid.iter().enumerate() {
+            for (j, cell) in row.iter().enumerate() {
+                if let Some((chord, is_evt)) = cell
+                    && (*is_evt || list.last().is_none_or(|p| p.chord != *chord))
+                {
+                    list.push(ChordPoint {
+                        pos: (i, j),
+                        chord: chord.clone(),
+                        is_evt: *is_evt,
+                    });
                 }
             }
         }
-        self.chord_map = new_chord_map;
-        self.damper_map = new_damper_map;
+        list
+    }
+    /// 拍ごとの和音に戻す
+    fn expand(&self) -> ChordGrid {
+        (0..self.max_msr)
+            .map(|i| (0..self.max_beat).map(|j| self.chord_at(i, j)).collect())
+            .collect()
+    }
+    /// (msr, beat) の拍の和音と、その拍にイベントがあるか。範囲外と、最初の和音より前は None
+    fn chord_at(&self, msr: usize, beat: usize) -> Option<(ChordEvt, bool)> {
+        if msr >= self.max_msr || beat >= self.max_beat {
+            return None;
+        }
+        let idx = self.chord_list.partition_point(|p| p.pos <= (msr, beat));
+        let p = self.chord_list.get(idx.checked_sub(1)?)?;
+        Some((p.chord.clone(), p.is_evt && p.pos == (msr, beat)))
+    }
+    pub fn reunfold(&mut self, new_beat: i32, whole_tick: i32) {
+        // beat の変更に伴い、和音を拍番号のまま並べ直す。
+        // 増えた拍は各小節の最後の拍を写し、減った拍は捨てる
+        let grid = self.expand();
+        let mut new_grid: ChordGrid = vec![vec![None; new_beat as usize]; self.max_msr];
+        for (i, row) in new_grid.iter_mut().enumerate() {
+            for (j, cell) in row.iter_mut().enumerate() {
+                *cell = grid[i]
+                    .get(j.min(self.max_beat.saturating_sub(1)))
+                    .cloned()
+                    .flatten();
+            }
+        }
+        self.chord_list = Self::compress(&new_grid);
         self.max_beat = new_beat as usize;
         self.whole_tick = whole_tick;
     }
@@ -177,36 +195,11 @@ impl CompositionMap {
         } else {
             1 // 1小節目から開始
         };
+        // 和音のイベントから Damper 情報を生成する
         let mut damper_map = vec![PedalPos::NoEvt; max_beat];
-        let mut damper_exists = false;
-        for (i, ele) in damper_map.iter_mut().enumerate() {
-            if let Some(c) = self
-                .damper_map
-                .get(cmsr)
-                .and_then(|row| row.get(i))
-                .and_then(|opt| opt.as_ref())
-            {
-                *ele = if c.1 && c.0.position == PedalPos::Full {
-                    PedalPos::Full
-                } else if c.1 && c.0.position == PedalPos::Half {
-                    PedalPos::Half
-                } else {
-                    PedalPos::Off
-                };
-                damper_exists = true;
-            }
-        }
-        if damper_exists {
-            // もし、今回の小節に Damper イベントが存在したら、その情報を返す
-            println!("damper exists in msr {}", cmsr);
-            return damper_map;
-        }
-        // Damper イベントが無かったら、和音から Damper 情報を生成する
-        if self.max_msr > cmsr {
-            for (j, damper) in damper_map.iter_mut().enumerate() {
-                if matches!(&self.chord_map[cmsr][j], Some(c) if c.1 && c.0.tbl != NO_PED_TBL_NUM) {
-                    *damper = PedalPos::Full;
-                }
+        for (j, damper) in damper_map.iter_mut().enumerate() {
+            if matches!(self.chord_at(cmsr, j), Some((c, true)) if c.tbl != NO_PED_TBL_NUM) {
+                *damper = PedalPos::Full;
             }
         }
         #[cfg(feature = "verbose")]
@@ -219,54 +212,24 @@ impl CompositionMap {
     }
     /// 指定されたタイミングの Chord の root/table を探す
     pub fn scan_chord(&self, crnt_msr: usize, crnt_beat: usize) -> (i16, i16) {
-        let mut root: i16 = 0;
-        let mut tbl: i16 = NO_PED_TBL_NUM;
-
-        let max_msr = self.chord_map.len();
-        if max_msr == 0 || self.max_beat == 0 {
-            return (root, tbl);
+        if self.max_msr == 0 || self.max_beat == 0 {
+            return (0, NO_PED_TBL_NUM);
         }
-
-        let mut msr = (crnt_msr.min(max_msr - 1)) as isize;
-        let mut beat = (crnt_beat.min(self.max_beat - 1)) as isize;
-        loop {
-            if let Some(c) = self
-                .chord_map
-                .get(msr as usize)
-                .and_then(|row| row.get(beat as usize))
-                .and_then(|opt| opt.as_ref())
-            {
-                root = c.0.root;
-                tbl = c.0.tbl;
-                break;
-            } else {
-                beat -= 1;
-                if beat < 0 {
-                    msr -= 1;
-                    if msr < 0 {
-                        break;
-                    }
-                    beat = (self.max_beat - 1) as isize;
-                }
-            }
-        }
+        let msr = crnt_msr.min(self.max_msr - 1);
+        let beat = crnt_beat.min(self.max_beat - 1);
+        // その拍か、それより前で最後の和音
+        let (root, tbl) = self
+            .chord_at(msr, beat)
+            .map_or((0, NO_PED_TBL_NUM), |(c, _)| (c.root, c.tbl));
         //println!("$$$Chord Data -> root:{}, tbl:{}", root, tbl);
         (root, tbl)
     }
     /// 表示用に定期的に呼ばれ、root と tbl を更新する
     pub fn gen_chord_name(&mut self, crnt_: &CrntTick) -> String {
         let (msr, beat) = self.loop_msr_beat(crnt_);
-        let mut root = NO_ROOT;
-        let mut tbl = NO_TABLE;
-        if let Some(evt) = self
-            .chord_map
-            .get(msr as usize)
-            .and_then(|row| row.get(beat as usize))
-            .and_then(|opt| opt.as_ref())
-        {
-            root = evt.0.root;
-            tbl = evt.0.tbl;
-        }
+        let (root, tbl) = self
+            .chord_at(msr as usize, beat as usize)
+            .map_or((NO_ROOT, NO_TABLE), |(c, _)| (c.root, c.tbl));
 
         if root != self.root_for_ui || tbl != self.tbl_for_ui {
             // 変化があった場合

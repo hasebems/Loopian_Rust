@@ -33,7 +33,7 @@ pub struct Part {
     inst_part: InstPart,
     during_play: bool,
     keynote: u8,
-    next: NextTick, // 次に呼ばれる時点（小節頭）
+    next_msr_top: AbsTick, // 次の小節頭
     pm: PhrLoopManager,
     cm: CmpsLoopMediator,
     flow: Option<Rc<RefCell<Flow>>>,
@@ -58,7 +58,7 @@ impl Part {
             inst_part,
             during_play: false,
             keynote: 0,
-            next: NextTick::At(AbsTick::new(0)),
+            next_msr_top: AbsTick::new(0),
             pm: PhrLoopManager::new(inst_part),
             cm: CmpsLoopMediator::new(),
             flow,
@@ -153,10 +153,9 @@ impl Part {
             None
         }
     }
-    /// Phrase Variation があるか確認し、あれば予約する
-    fn check_variation(&mut self, crnt_: &CrntTick) {
-        let vari_num = self.get_cmps_med().get_vari_num(crnt_) as usize;
-        self.pm.reserve_vari(vari_num);
+    /// Composition の Variation 番号（0: なし）
+    fn check_variation(&mut self, crnt_: &CrntTick) -> usize {
+        self.get_cmps_med().get_vari_num(crnt_) as usize
     }
 }
 //*******************************************************************
@@ -169,15 +168,21 @@ impl Elapse for Part {
     fn prio(&self) -> u32 {
         self.priority
     }
-    /// 次に呼ばれる時点を返す
+    /// 次に呼ばれる時点を返す（次の小節頭と、Phrase Loop の次の判断の時点の早いほう）
     fn next(&self) -> (NextTick, bool) {
-        (self.next, false)
+        let mut next = self.next_msr_top;
+        if self.during_play
+            && let Some(dcs) = self.pm.next_decision()
+        {
+            next = next.min(dcs);
+        }
+        (NextTick::At(next), false)
     }
     /// User による start/play 時にコールされる at:開始小節の頭
     fn start(&mut self, at: AbsTick) {
         self.during_play = true;
         self.start_flag = true;
-        self.next = NextTick::At(at);
+        self.next_msr_top = at;
         self.cm.start();
         self.pm.start();
     }
@@ -191,30 +196,35 @@ impl Elapse for Part {
         self.pm = PhrLoopManager::new(self.inst_part);
         self.cm = CmpsLoopMediator::new();
     }
-    /// 再生 msr/tick に達したらコールされる
+    /// 小節頭と、Phrase Loop の判断の時点でコールされる
     fn process(&mut self, crnt_: &CrntTick, estk: &mut ElapseStack) {
         let pbp = PartBasicPrm {
             part_num: self.id.sid,
             keynote: self.keynote,
             sync_flag: self.sync_next_msr_flag,
         };
-        if self.start_flag {
-            // Start 直後
-            self.cm.msrtop(crnt_, estk, pbp);
-            self.check_variation(crnt_);
-            self.pm.msrtop(crnt_, estk, pbp);
-            self.start_flag = false;
-        } else {
+        if self.start_flag || crnt_.tick >= self.next_msr_top {
             // 小節先頭
             self.cm.msrtop(crnt_, estk, pbp);
-            let mut future = *crnt_;
-            future.msr += 1; // 次の小節の頭
-            self.check_variation(&future);
-            self.pm.msrtop(crnt_, estk, pbp);
-            self.sync_next_msr_flag = false;
+            let vari_num = if self.start_flag {
+                // Start 直後
+                self.check_variation(crnt_)
+            } else {
+                let mut future = *crnt_;
+                future.msr += 1; // 次の小節の頭
+                self.check_variation(&future)
+            };
+            let body_next = estk.tg().meter_map().next_msr_top(crnt_.tick);
+            self.pm.msrtop(crnt_, estk, pbp, vari_num, body_next);
+            if !self.start_flag {
+                self.sync_next_msr_flag = false;
+            }
+            self.start_flag = false;
+            // 次の小節の頭をセット
+            self.next_msr_top = body_next;
         }
-        // 次の小節の頭をセット
-        self.next = NextTick::At(estk.tg().meter_map().next_msr_top(crnt_.tick));
+        // 次のループの判断など、時点に達したものを処理する
+        self.pm.decide(crnt_, estk, pbp);
     }
     fn rcv_sp(&mut self, _msg: ElapseMsg, _msg_data: u8) {}
     /// 静的に存在するので、destroy はしない

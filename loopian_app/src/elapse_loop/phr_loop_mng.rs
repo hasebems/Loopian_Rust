@@ -9,111 +9,131 @@ use std::rc::Rc;
 use super::elapse_loop_phr::*;
 use super::note_translation::*;
 use crate::common::lpnlib::*;
-use crate::elapse::elapse_base::*;
+use crate::elapse::elapse_base::Elapse;
 use crate::elapse::elapse_part::*;
+use crate::elapse::meter_map::{AbsTick, MeterMap};
 use crate::elapse::stack_elapse::ElapseStack;
 use crate::elapse::tickgen::CrntTick;
 
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
-enum LoopPhase {
-    BeforeBeginPhr,      // Phrase Loop の開始前
-    DuringBeginPhr,      // Phrase Loop の開始時
-    AfterBeginCnct,      // Phrase Loop の begin_cnct 後の小節
-    OneBarBeforeEndCnct, // Phrase Loop の end_cnct 前の小節
-    BeforeEndPtr,        // Phrase Loop の end_cnct 後の小節
+/// のりしろ: instance の本体の前に置く tick 数。前にずれる音（装飾音符、アルペジオ、散らし）を置く場所
+pub const LOOP_MARGIN: i32 = 480;
+
+//*******************************************************************
+//          Phrase Stock
+//*******************************************************************
+/// のりしろを足したフレーズと、データの頭から本体の開始までの tick 数
+struct PhrStock {
+    phr: PhrData,
+    lead: i32, // のりしろ + 弱起の長さ
 }
+impl PhrStock {
+    fn empty() -> Self {
+        Self {
+            phr: PhrData::empty(),
+            lead: 0,
+        }
+    }
+    /// ループの周期（本体の長さ）
+    fn period(&self) -> i32 {
+        self.phr.whole_tick as i32 - self.lead
+    }
+    /// 前にのりしろを足す。後ろには足さない（古い instance は本体の終わりで終わる）
+    /// 弱起は、cmd が弱起の拍の前に入れた休符を読み飛ばし、弱起の開始の LOOP_MARGIN 前をデータの頭にする
+    fn with_margin(mut msg: PhrData, tick_for_onemsr: i32) -> Self {
+        if msg.whole_tick == 0 {
+            return Self { phr: msg, lead: 0 };
+        }
+        let (shift, lead) = if msg.auftakt == 0 {
+            (LOOP_MARGIN, LOOP_MARGIN)
+        } else {
+            // 休符は 4 分音符なので拍子の分母によらない
+            let auftakt_start = (msg.auftakt as i32 - 1) * DEFAULT_TICK_FOR_QUARTER;
+            let auftakt_len = tick_for_onemsr - auftakt_start;
+            (LOOP_MARGIN - auftakt_start, LOOP_MARGIN + auftakt_len)
+        };
+        msg.whole_tick += shift as i16;
+        msg.evts.iter_mut().for_each(|evt| {
+            evt.set_tick(evt.tick() + shift as i16);
+        });
+        msg.evts.retain(|evt| evt.tick() >= 0);
+        msg.ana.iter_mut().for_each(|ana| {
+            ana.set_tick(ana.tick() + shift as i16);
+        });
+        msg.ana
+            .retain(|ana| !matches!(ana, AnaEvt::Beat(b) if b.tick < 0));
+        Self { phr: msg, lead }
+    }
+}
+
 //*******************************************************************
 //          Phrase Loop Wrapper Struct
 //*******************************************************************
 #[derive(Clone)]
 struct PhrLoopWrapper {
-    pub begin_phr: i32, // measure number / first measure number
-    pub end_cnct: i32,  // measure number
-    pub whole_tick: i32,
-    pub max_loop_msr: i32, // from whole_tick
-    pub auftakt: i16,      // !0: auftaktあり
-    pub do_loop: bool,     // true: Phrase Loop, false: Phrase
-    pub phrase: Rc<RefCell<PhraseLoop>>,
+    origin: AbsTick,     // instance の開始（データの tick 0）
+    body_start: AbsTick, // 本体の開始（小節頭）
+    body_end: AbsTick,   // 本体の終わり = 次のループの本体の開始
+    body_msr: i32,       // 本体の最初の小節番号（表示用）
+    loop_msrs: i32,      // 本体の小節数（表示用）
+    whole_tick: i32,
+    auftakt: i16,  // !0: auftaktあり
+    do_loop: bool, // true: Phrase Loop, false: Phrase
+    decided: bool, // 次のループで何を鳴らすかを決めた
+    phrase: Rc<RefCell<PhraseLoop>>,
 }
 impl PhrLoopWrapper {
-    pub fn new(
-        //crnt_: &CrntTick,
-        tick_for_onemsr: i32,
-        crnt_msr: i32,
+    fn new(
+        body_start: AbsTick,
         pbp: PartBasicPrm,
         loop_id: u32,
         turnnote: i16,
         inst_part: InstPart,
-        (phr_stock, evts): (&PhrData, Vec<PhrEvt>), // evts: phr_stock.evts に Beat Filter をかけたもの
+        (stock, evts): (&PhrStock, Vec<PhrEvt>), // evts: stock.phr.evts に Beat Filter をかけたもの
+        mm: &MeterMap,
     ) -> Self {
-        let mut repeat_tick = phr_stock.whole_tick as i32;
-        let max_loop_msr = if repeat_tick == 0 {
-            0
-        } else {
-            repeat_tick -= 2 * tick_for_onemsr; // 2 小節分
-            if repeat_tick > 0 {
-                let plus_one = if repeat_tick % tick_for_onemsr == 0 {
-                    0
-                } else {
-                    1
-                };
-                (repeat_tick / tick_for_onemsr) + plus_one
-            } else {
-                0
-            }
-        };
+        let origin = body_start + (-stock.lead);
+        let period = stock.period().max(0);
+        let body_msr = mm.to_msr_tick(body_start).0;
+        let tick_for_onemsr = mm.msr_top(body_msr + 1) - mm.msr_top(body_msr);
+        let loop_msrs = (period + tick_for_onemsr - 1) / tick_for_onemsr;
         #[cfg(feature = "verbose")]
         println!(
-            "**** PhrLoopWrapper::new: loop_id: {}, whole_tick: {}, max_loop_msr: {}",
-            loop_id, repeat_tick, max_loop_msr
+            "**** PhrLoopWrapper::new: loop_id: {}, origin: {:?}, period: {}",
+            loop_id, origin, period
         );
         let phrase = PhraseLoop::new(
             loop_id,
             pbp.part_num,
             PhraseLoopParam::new(
                 pbp.keynote,
-                crnt_msr,
+                origin,
                 evts,
-                phr_stock.ana.to_vec(),
-                phr_stock.whole_tick as i32,
+                stock.phr.ana.to_vec(),
+                stock.phr.whole_tick as i32,
                 turnnote,
                 inst_part,
             ),
         );
         Self {
-            begin_phr: crnt_msr,
-            end_cnct: crnt_msr + max_loop_msr + 1,
-            whole_tick: phr_stock.whole_tick as i32,
-            max_loop_msr,
-            auftakt: phr_stock.auftakt,
-            do_loop: phr_stock.do_loop,
-            phrase: Rc::clone(&phrase),
-        }
-    }
-    /// 現在の PhraseLoop の状態を返す
-    pub fn crnt_phase(&self, crnt_: &CrntTick) -> LoopPhase {
-        if crnt_.msr < self.begin_phr {
-            LoopPhase::BeforeBeginPhr
-        } else if crnt_.msr == self.begin_phr {
-            LoopPhase::DuringBeginPhr
-        } else if crnt_.msr < self.end_cnct - 1 {
-            LoopPhase::AfterBeginCnct
-        } else if crnt_.msr == self.end_cnct - 1 {
-            LoopPhase::OneBarBeforeEndCnct
-        } else if crnt_.msr == self.end_cnct {
-            LoopPhase::BeforeEndPtr
-        } else {
-            // その他の状態
-            LoopPhase::BeforeBeginPhr
+            origin,
+            body_start,
+            body_end: body_start + period,
+            body_msr,
+            loop_msrs,
+            whole_tick: stock.phr.whole_tick as i32,
+            auftakt: stock.phr.auftakt,
+            do_loop: stock.phr.do_loop,
+            decided: period == 0, // 周期のないものは繰り返さない
+            phrase,
         }
     }
     fn set_destroy(&self) {
         // PhraseLoop の destroy をセット
         self.phrase.borrow_mut().set_destroy();
     }
+    /// 本体を再生中か
     fn is_crnt(&self, crnt_: &CrntTick) -> bool {
-        let phase = self.crnt_phase(crnt_);
-        phase == LoopPhase::AfterBeginCnct || phase == LoopPhase::OneBarBeforeEndCnct
+        self.body_start <= crnt_.tick && crnt_.tick < self.body_end
     }
 }
 
@@ -126,88 +146,80 @@ enum NewPhraseEvent {
     WithoutChasing, // 追いかけ再生を行わない新しい Phrase の生成
 }
 pub struct PhrLoopManager {
-    loop_id: u32,            // loop sid
-    phr_stock: Vec<PhrData>, // 0: Normal
-    phr_idx: usize,          // 0: Normal, 現在再生されている phr_stock の index
+    loop_id: u32,             // loop sid
+    phr_stock: Vec<PhrStock>, // 0: Normal
+    phr_idx: usize,           // 0: Normal, 現在再生されている phr_stock の index
     inst_part: InstPart,
     phr_instance_a: Option<PhrLoopWrapper>,
     phr_instance_b: Option<PhrLoopWrapper>,
-    vari_reserve: Option<usize>, // 1-9: rsv, None: Normal
-    a_is_gened_last: bool,       // true: instance_a, false: instance_b
+    a_is_gened_last: bool, // true: instance_a, false: instance_b
     begin_phr_ev: bool,
-    new_phrase: Option<NewPhraseEvent>, // 新しい Phrase の生成イベント
-    del_a_ev: bool,                     // instance_a を削除するイベント
-    del_b_ev: bool,                     // instance_b を削除するイベント
+    reserved_start: Option<(AbsTick, PhraseAs)>, // 小節指定・Variation の開始の予約（本体の開始, 使う Phrase）
+    new_phrase: Option<NewPhraseEvent>,          // 新しい Phrase の生成イベント
+    del_at: Option<AbsTick>,                     // この時点で両方の instance を削除する
     turnnote: i16,
     keynote_stock: Option<u8>, // 0-11
 }
 impl PhrLoopManager {
+    /// 一度の判断で作る instance の数の上限（周期がのりしろより短いときに、先の分まで作り続けないため）
+    const MAX_GEN_AT_ONCE: usize = 8;
+
     pub fn new(inst_part: InstPart) -> Self {
         Self {
             loop_id: 0,
-            phr_stock: vec![PhrData::empty()],
+            phr_stock: vec![PhrStock::empty()],
             phr_idx: 0,
             inst_part,
             phr_instance_a: None,
             phr_instance_b: None,
-            vari_reserve: None,
             a_is_gened_last: false,
             begin_phr_ev: false,
-            new_phrase: None, // 新しい Phrase の生成イベント
-            del_a_ev: false,
-            del_b_ev: false,
+            reserved_start: None,
+            new_phrase: None,
+            del_at: None,
             turnnote: DEFAULT_TURNNOTE,
             keynote_stock: None, // 0-11
         }
     }
-    pub fn msrtop(&mut self, crnt_: &CrntTick, estk: &mut ElapseStack, pbp: PartBasicPrm) {
-        self.delete_by_del_ev();
-        // Phrase Loop の状態を確認し、新 Phrase の再生開始処理などを行う
-        if let Some(idx) = self.exists_msr_phr(crnt_) {
-            // Measure 指定がある場合
-            self.phr_idx = idx;
-            self.gen_phr_alternately(crnt_, estk, pbp, None);
-        } else if let Some(vr) = self.vari_reserve
-            && let Some(idx) = self.exists_vari_phr(vr)
+    /// 小節頭の処理。body_next: 次の小節頭（そこから本体を始める instance を予約する）
+    pub fn msrtop(
+        &mut self,
+        crnt_: &CrntTick,
+        estk: &mut ElapseStack,
+        pbp: PartBasicPrm,
+        vari_num: usize,
+        body_next: AbsTick,
+    ) {
+        if let Some(at) = self.del_at
+            && at <= crnt_.tick
         {
-            // Variation 指定がある場合
-            self.phr_idx = idx;
-            self.gen_phr_alternately(crnt_, estk, pbp, None);
-            self.vari_reserve = None; // 予約をリセット
-        } else if self.begin_phr_ev {
-            // この小節が begin_phr になるとき
-            self.gen_phr_alternately(crnt_, estk, pbp, None); // Alternate
+            self.del_a();
+            self.del_b();
+            self.del_at = None;
+        }
+
+        // 次の小節頭から始める Phrase（小節指定、Variation）を予約する
+        let next_msr = estk.tg().meter_map().to_msr_tick(body_next).0;
+        let msr_phr = PhraseAs::Measure(next_msr as usize);
+        let vari_phr = PhraseAs::Variation(vari_num);
+        if self.exists_same_vari(&msr_phr).is_some() {
+            self.reserved_start = Some((body_next, msr_phr));
+        } else if vari_num != 0 && self.exists_same_vari(&vari_phr).is_some() {
+            self.reserved_start = Some((body_next, vari_phr));
+        }
+        let reserved_next = matches!(self.reserved_start, Some((t, _)) if t == body_next);
+
+        if self.begin_phr_ev {
+            // start 直後: 次の小節頭から本体を始める
             self.begin_phr_ev = false;
-        } else if self.if_end_prpr(crnt_) {
-            // この小節が end_prpr になるとき
-            if self.phr_idx != 0 {
-                // Variation の最後の小節の場合
-                self.phr_idx = 0; // 0: Normal
-                self.gen_phr_alternately(crnt_, estk, pbp, None); // Alternate
-            } else if let Some(event) = self.new_phrase {
-                // new_phrase の場合
-                self.new_phrase = None; // 新しい Phrase の生成イベントをリセット
-                match event {
-                    NewPhraseEvent::WithChasing => {
-                        // prpr が始まる追いかけ再生は alternate 再生を同時に二つ行う
-                        self.chasing_play(crnt_, estk, pbp);
-                        self.gen_phr_alternately(crnt_, estk, pbp, None); // Alternate
-                    }
-                    NewPhraseEvent::WithoutChasing => {
-                        self.gen_phr_alternately(crnt_, estk, pbp, None); // Alternate
-                    }
-                }
-            } else if self.do_loop() {
-                // Loop 指定の場合
-                self.gen_phr_alternately(crnt_, estk, pbp, None); // Alternate
+            if !reserved_next {
+                self.phr_idx = 0;
+                self.gen_instance(body_next, estk, pbp);
             }
-        } else if let Some(event) = self.new_phrase
-            && event == NewPhraseEvent::WithChasing
-        {
+        } else if !reserved_next && self.new_phrase == Some(NewPhraseEvent::WithChasing) {
             // 追いかけ再生フラグが立っているとき
+            self.new_phrase = None;
             self.chasing_play(crnt_, estk, pbp);
-            self.delete_by_del_ev(); // 削除イベントのあるインスタンスを削除
-            self.new_phrase = None; // 新しい Phrase の生成イベントをリセット
         }
 
         // key が変更されている場合
@@ -215,23 +227,74 @@ impl PhrLoopManager {
             self.change_newkey(knt);
             self.keynote_stock = None; // 予約をリセット
         }
-        //self._deb(crnt_); // デバッグ用
+    }
+    /// 判断の時点に達したものを処理する
+    pub fn decide(&mut self, crnt_: &CrntTick, estk: &mut ElapseStack, pbp: PartBasicPrm) {
+        for _ in 0..Self::MAX_GEN_AT_ONCE {
+            // 小節指定・Variation の開始
+            if let Some((body, vari)) = self.reserved_start.clone()
+                && self.reserved_decision(body, &vari) <= crnt_.tick
+            {
+                self.reserved_start = None;
+                if let Some(idx) = self.exists_same_vari(&vari) {
+                    self.phr_idx = idx;
+                    self.gen_instance(body, estk, pbp);
+                }
+                continue;
+            }
+            // 次のループ
+            if let Some(dcs) = self.loop_decision()
+                && dcs <= crnt_.tick
+            {
+                let Some(w) = self.last_gen_mut() else { break };
+                w.decided = true;
+                let (body, do_loop) = (w.body_end, w.do_loop);
+                if self.phr_idx != 0 {
+                    // Variation の終わり
+                    self.phr_idx = 0; // 0: Normal
+                    self.gen_instance(body, estk, pbp);
+                } else if self.new_phrase.take().is_some() {
+                    // new_phrase の場合
+                    self.gen_instance(body, estk, pbp);
+                } else if do_loop {
+                    // Loop 指定の場合
+                    self.gen_instance(body, estk, pbp);
+                }
+                continue;
+            }
+            break;
+        }
+    }
+    /// 次に判断する時点
+    pub fn next_decision(&self) -> Option<AbsTick> {
+        let rsv = self
+            .reserved_start
+            .as_ref()
+            .map(|(body, vari)| self.reserved_decision(*body, vari));
+        match (rsv, self.loop_decision()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
     pub fn start(&mut self) {
         self.phr_idx = 0; // 0: Normal
         self.del_a();
         self.del_b();
-        if self.phr_stock.len() >= self.phr_idx && self.phr_stock[self.phr_idx].whole_tick != 0 {
-            // instance_a を使用
+        self.reserved_start = None;
+        self.new_phrase = None;
+        self.del_at = None;
+        if self.phr_stock[0].phr.whole_tick != 0 {
             self.begin_phr_ev = true;
         }
     }
     pub fn sync(&mut self, crnt_: &CrntTick, estk_: &mut ElapseStack, pbp: PartBasicPrm) {
         self.phr_idx = 0; // 0: Normal
-        self.gen_phr_alternately(crnt_, estk_, pbp, None); // Alternate
+        self.new_phrase = None;
+        let body = estk_.tg().meter_map().next_msr_top(crnt_.tick);
+        self.gen_instance(body, estk_, pbp);
     }
     pub fn stop(&mut self) {
-        self.vari_reserve = None;
+        self.reserved_start = None;
     }
     pub fn rcv_phrase(
         &mut self,
@@ -244,7 +307,7 @@ impl PhrLoopManager {
         if msg.evts.is_empty() && msg.whole_tick == 0 {
             if msg.ana.is_empty() {
                 // phrase = [] かつ ana = [] のときは、Phrase Loop を削除する
-                self.empty_phrase(msg);
+                self.empty_phrase(msg, crnt_, estk_);
             } else {
                 self.rcv_ana(msg.ana, crnt_);
             }
@@ -254,48 +317,34 @@ impl PhrLoopManager {
         }
     }
     pub fn get_phr(&self) -> Option<&Rc<RefCell<PhraseLoop>>> {
-        if self.a_is_gened_last {
-            if let Some(inst) = &self.phr_instance_a {
-                return Some(&inst.phrase);
-            }
-        } else if let Some(inst) = &self.phr_instance_b {
-            return Some(&inst.phrase);
-        }
-        None
+        self.crnt_phr().map(|inst| &inst.phrase)
     }
     /// GUI で表示する Phrase Loop の小節数を返す
     pub fn gen_msrcnt(&self, crnt_: &CrntTick) -> Option<(i32, i32)> {
-        if let Some(phrloop) = self.loop_phr(crnt_) {
-            let denomirator = phrloop.max_loop_msr;
-            let numerator = crnt_.msr - phrloop.phrase.borrow().first_msr_num();
-            if denomirator == 0 {
-                return None; // denominator が 0 の場合は None を返す
-            }
-            if numerator <= 0 {
-                return Some((1, denomirator));
-            }
-            //format!("{}/{}", numerator, denomirator)
-            Some((numerator, denomirator))
-        } else {
-            None
+        let phrloop = self.loop_phr(crnt_)?;
+        let denomirator = phrloop.loop_msrs;
+        if denomirator == 0 {
+            return None; // denominator が 0 の場合は None を返す
         }
+        let numerator = crnt_.msr - phrloop.body_msr + 1;
+        if numerator <= 0 {
+            return Some((1, denomirator));
+        }
+        Some((numerator, denomirator))
     }
     pub fn del_phrase(&mut self) {
         self.del_a();
         self.del_b();
-        self.phr_stock = vec![PhrData::empty()];
+        self.phr_stock = vec![PhrStock::empty()];
         self.phr_idx = 0;
-        self.vari_reserve = None;
+        self.reserved_start = None;
+        self.new_phrase = None;
+        self.del_at = None;
         self.a_is_gened_last = true; // instance_a を使用
         self.begin_phr_ev = false;
     }
     pub fn set_turnnote(&mut self, tn: i16) {
         self.turnnote = tn;
-    }
-    pub fn reserve_vari(&mut self, vari_num: usize) {
-        if vari_num != 0 {
-            self.vari_reserve = Some(vari_num); // 1-9
-        }
     }
     pub fn whole_tick(&self) -> i32 {
         if let Some(phr) = self.crnt_phr() {
@@ -311,29 +360,10 @@ impl PhrLoopManager {
             0
         }
     }
-    pub fn do_loop(&self) -> bool {
-        if let Some(inst) = self.crnt_phr() {
-            inst.do_loop
-        } else {
-            false
-        }
-    }
     pub fn set_keynote_stock(&mut self, knt: u8) {
         self.keynote_stock = Some(knt);
     }
     //---------------------------------------------------------------
-    fn _deb(&self, _crnt_: &CrntTick) {
-        if let (Some(inst_a), Some(inst_b)) =
-            (self.phr_instance_a.as_ref(), self.phr_instance_b.as_ref())
-        {
-            let phase_a = inst_a.crnt_phase(_crnt_);
-            let phase_b = inst_b.crnt_phase(_crnt_);
-            println!(
-                "UUUUnnnnn!!!:{:?}-{}/{:?}-{}",
-                phase_a, inst_a.begin_phr, phase_b, inst_b.begin_phr
-            );
-        }
-    }
     fn change_newkey(&mut self, knt: u8) {
         // Phrase Loop の key を変更する
         if let Some(inst_a) = &self.phr_instance_a {
@@ -343,39 +373,51 @@ impl PhrLoopManager {
             inst_b.phrase.borrow_mut().set_keynote(knt);
         }
     }
+    /// 最後に生成した instance
     fn crnt_phr(&self) -> Option<&PhrLoopWrapper> {
         if self.a_is_gened_last {
-            if let Some(inst) = &self.phr_instance_a {
-                return Some(inst);
-            }
-        } else if let Some(inst) = &self.phr_instance_b {
-            return Some(inst);
+            self.phr_instance_a.as_ref()
+        } else {
+            self.phr_instance_b.as_ref()
         }
-        None
     }
-    fn loop_phr(&self, crnt_: &CrntTick) -> Option<&PhrLoopWrapper> {
+    fn last_gen_mut(&mut self) -> Option<&mut PhrLoopWrapper> {
         if self.a_is_gened_last {
-            if let Some(inst_a) = &self.phr_instance_a {
-                // a が DuringBeginPhr より後なら、a を返す
-                let phase_a = inst_a.crnt_phase(crnt_);
-                if phase_a != LoopPhase::DuringBeginPhr {
-                    return Some(inst_a);
-                } else if let Some(inst_b) = &self.phr_instance_b {
-                    return Some(inst_b);
-                }
-                return None;
-            }
-        } else if let Some(inst_b) = &self.phr_instance_b {
-            // b が DuringBeginPhr より後なら、b を返す
-            let phase_b = inst_b.crnt_phase(crnt_);
-            if phase_b != LoopPhase::DuringBeginPhr {
-                return Some(inst_b);
-            } else if let Some(inst_a) = &self.phr_instance_a {
-                return Some(inst_a);
-            }
-            return None;
+            self.phr_instance_a.as_mut()
+        } else {
+            self.phr_instance_b.as_mut()
         }
-        None
+    }
+    /// 本体を鳴らしている instance。最後に生成した instance がまだ本体に入っていなければ、もう一方
+    fn loop_phr(&self, crnt_: &CrntTick) -> Option<&PhrLoopWrapper> {
+        let (last, other) = if self.a_is_gened_last {
+            (&self.phr_instance_a, &self.phr_instance_b)
+        } else {
+            (&self.phr_instance_b, &self.phr_instance_a)
+        };
+        let last = last.as_ref()?;
+        if crnt_.tick >= last.body_start {
+            Some(last)
+        } else {
+            other.as_ref()
+        }
+    }
+    /// 最後に生成した instance の、次のループを決める時点（次のループの instance の開始）
+    fn loop_decision(&self) -> Option<AbsTick> {
+        let w = self.crnt_phr()?;
+        if w.decided {
+            None
+        } else {
+            // 次のループは必ず Normal（phr_stock[0]）から作る
+            Some(w.body_end + (-self.phr_stock[0].lead))
+        }
+    }
+    /// 小節指定・Variation の開始を決める時点（その instance の開始）
+    fn reserved_decision(&self, body: AbsTick, vari: &PhraseAs) -> AbsTick {
+        let lead = self
+            .exists_same_vari(vari)
+            .map_or(0, |idx| self.phr_stock[idx].lead);
+        body + (-lead)
     }
     /// ana のみのイベントを受信した場合の処理
     fn rcv_ana(&mut self, ana: Vec<AnaEvt>, crnt_: &CrntTick) {
@@ -462,7 +504,8 @@ impl PhrLoopManager {
         }
     }
     fn replace_stock_amp_ev(&mut self, amp: i16) {
-        self.phr_stock.iter_mut().for_each(|phr| {
+        self.phr_stock.iter_mut().for_each(|st| {
+            let phr = &mut st.phr;
             if let Some(AnaEvt::Exp(ae)) = phr
                 .ana
                 .iter_mut()
@@ -483,7 +526,8 @@ impl PhrLoopManager {
         });
     }
     fn replace_stock_artic_ev(&mut self, artic: i16) {
-        self.phr_stock.iter_mut().for_each(|phr| {
+        self.phr_stock.iter_mut().for_each(|st| {
+            let phr = &mut st.phr;
             if let Some(AnaEvt::Exp(ae)) = phr
                 .ana
                 .iter_mut()
@@ -510,214 +554,153 @@ impl PhrLoopManager {
         pbp: PartBasicPrm,
         during_play: bool,
     ) {
-        // whole_tick: 前後に１小節分追加
-        let msg = self.add_float_part(msg, crnt_.tick_for_onemsr as i16);
+        // cmd は拍子変更の予約も反映した拍子で変換しているので、予約を含めた最後の拍子で弱起を読む
+        let tick_for_onemsr = estk_.tg().meter_map().latest_tick_for_onemsr();
+        let stock = PhrStock::with_margin(msg, tick_for_onemsr);
 
-        match msg.vari {
+        match stock.phr.vari.clone() {
             PhraseAs::Normal => {
                 // Normal Phrase
-                self.phr_stock[0] = msg;
+                let new_period = stock.period();
+                self.phr_stock[0] = stock;
                 self.phr_idx = 0;
-                let phase = self.get_crnt_phr_phase(crnt_);
                 #[cfg(feature = "verbose")]
                 println!("PhrLoopManager::append_phrase: id: {:?}", self.loop_id);
-                if during_play {
-                    match phase {
-                        LoopPhase::BeforeBeginPhr | LoopPhase::DuringBeginPhr => {
-                            // Phrase Loop の開始時
-                            self.gen_phr_alternately(crnt_, estk_, pbp, None); // Replace
+                if !during_play {
+                    return;
+                }
+                let now = crnt_.tick;
+                let next_top = estk_.tg().meter_map().next_msr_top(now);
+                let body = match self.crnt_phr() {
+                    // Phrase Loop がない
+                    None => Some(next_top),
+                    // 本体の開始前（のりしろ）: 作り直す
+                    Some(w) if now < w.body_start => Some(w.body_start),
+                    // 本体の途中: 次のループの判断の時点、あるいは次の小節頭で切り替える
+                    Some(w) if !w.decided => {
+                        if w.body_end - w.body_start <= new_period {
+                            // 新しい Phrase の方が長い場合
+                            self.new_phrase = Some(NewPhraseEvent::WithChasing);
+                        } else {
+                            self.new_phrase = Some(NewPhraseEvent::WithoutChasing);
                         }
-                        LoopPhase::AfterBeginCnct => {
-                            // Phrase Loop の begin_cnct 後の小節
-                            if self.whole_tick() <= self.phr_stock[0].whole_tick as i32 {
-                                // 新しい Phrase の方が長い場合
-                                self.new_phrase = Some(NewPhraseEvent::WithChasing);
-                            } else {
-                                self.new_phrase = Some(NewPhraseEvent::WithoutChasing);
-                            }
-                        }
-                        LoopPhase::OneBarBeforeEndCnct => {
-                            // Phrase Loop の end_cnct 前の小節
-                            self.gen_phr_alternately(crnt_, estk_, pbp, None); // Alternate
-                        }
-                        //LoopPhase::BeforeEndPtr => {
-                        _ => {
-                            // Phrase Loop の end_cnct 以降の小節
-                            self.gen_phr_alternately(crnt_, estk_, pbp, None); // Alternate
-                        }
+                        None
                     }
+                    // 次のループを作らないと決めたあと: 今の本体の終わりか、次の小節頭から始める
+                    Some(w) if now < w.body_end => Some(w.body_end),
+                    Some(_) => Some(next_top),
+                };
+                if let Some(body) = body {
+                    self.gen_instance(body, estk_, pbp);
                 }
             }
             PhraseAs::Variation(_v) => {
                 // Variation Phrase
-                if let Some(idx) = self.exists_same_vari(msg.vari.clone()) {
-                    self.phr_stock[idx] = msg; // 上書き
+                if let Some(idx) = self.exists_same_vari(&stock.phr.vari) {
+                    self.phr_stock[idx] = stock; // 上書き
                 } else {
-                    self.phr_stock.push(msg); // 新規追加
+                    self.phr_stock.push(stock); // 新規追加
                 }
             }
             PhraseAs::Measure(_m) => {
                 // Measure 指定 Phrase
-                self.phr_stock.push(msg);
+                self.phr_stock.push(stock);
             }
-        }
-        //self._deb(crnt_); // デバッグ用
-    }
-    /// Phrase Loop の削除イベントを処理する
-    fn delete_by_del_ev(&mut self) {
-        if self.del_a_ev {
-            // instance_a を削除するイベント
-            self.del_a();
-            self.del_a_ev = false;
-        }
-        if self.del_b_ev {
-            // instance_b を削除するイベント
-            self.del_b();
-            self.del_b_ev = false;
         }
     }
     /// Phrase = [] の時の処理
-    fn empty_phrase(&mut self, msg: PhrData) {
-        // phrase = [] の時の処理
-        if let Some(idx) = self.exists_same_vari(msg.vari) {
+    fn empty_phrase(&mut self, msg: PhrData, crnt_: &CrntTick, estk_: &mut ElapseStack) {
+        if let Some(idx) = self.exists_same_vari(&msg.vari) {
             if idx == 0 {
                 // 0 の場合は、空の Phrase を入れ、phr_stock の要素数を0にしない
-                self.phr_stock = vec![PhrData::empty()];
+                self.phr_stock = vec![PhrStock::empty()];
             } else {
                 self.phr_stock.remove(idx);
             }
-            // 次に鳴る Phrase Loop のインスタンスを削除
-            self.del_a_ev = true;
-            self.del_b_ev = true;
-        }
-    }
-    fn exists_same_vari(&self, vari: PhraseAs) -> Option<usize> {
-        self.phr_stock.iter().enumerate().find_map(
-            |(i, phr)| {
-                if phr.vari == vari { Some(i) } else { None }
-            },
-        )
-    }
-    fn exists_msr_phr(&self, crnt_: &CrntTick) -> Option<usize> {
-        for (i, phr) in self.phr_stock.iter().enumerate() {
-            if phr.vari == PhraseAs::Measure((crnt_.msr as usize) + 1) {
-                return Some(i);
+            // 鳴っている Phrase Loop は次の小節頭で終わらせ、次のループは作らない
+            let at = estk_.tg().meter_map().next_msr_top(crnt_.tick);
+            for inst in [self.phr_instance_a.as_mut(), self.phr_instance_b.as_mut()]
+                .into_iter()
+                .flatten()
+            {
+                inst.decided = true;
+                inst.phrase.borrow_mut().cut_at(at);
             }
+            self.del_at = Some(at);
         }
-        None
     }
-    fn exists_vari_phr(&self, vari_num: usize) -> Option<usize> {
-        for (i, phr) in self.phr_stock.iter().enumerate() {
-            if phr.vari == PhraseAs::Variation(vari_num) {
-                return Some(i);
-            }
-        }
-        None
+    fn exists_same_vari(&self, vari: &PhraseAs) -> Option<usize> {
+        self.phr_stock.iter().position(|st| st.phr.vari == *vari)
     }
-    /// Phrase Loop が end prepare 小節かどうか
-    fn if_end_prpr(&self, crnt_: &CrntTick) -> bool {
-        if self.get_crnt_phr_phase(crnt_) == LoopPhase::OneBarBeforeEndCnct {
-            // Phrase Loop の end_cnct 前の小節
-            return true;
-        }
-        false
-    }
-    /// 変更前後の Phrase Loop の条件を確認し、追いかけ再生を行う
+    /// 新しい Phrase を、今のループの本体の開始にそろえて途中から鳴らす（追いかけ再生）
     fn chasing_play(&mut self, crnt_: &CrntTick, estk: &mut ElapseStack, pbp: PartBasicPrm) {
-        // Phrase Loop の begin_cnct から追いかけ再生
-        if let Some(phr_now) = self.crnt_phr() {
-            let elapsed_msr = crnt_.msr - phr_now.begin_phr;
-            self.gen_phr_alternately(crnt_, estk, pbp, Some(phr_now.begin_phr));
-            // 新しい Phrase を早送りする
-            if let Some(phr_nxt) = self.crnt_phr() {
-                phr_nxt
-                    .phrase
-                    .borrow_mut()
-                    .set_forward(crnt_, elapsed_msr, estk.tg().meter_map());
+        let Some(w) = self.crnt_phr() else {
+            return;
+        };
+        let (body_start, body_end) = (w.body_start, w.body_end);
+        self.gen_instance(body_start, estk, pbp);
+        if crnt_.tick < body_start {
+            // 次のループの instance がすでにある: 新しい Phrase で作り直しただけ
+            return;
+        }
+        let in_last_msr = estk.tg().meter_map().next_msr_top(crnt_.tick) >= body_end;
+        if let Some(nw) = self.last_gen_mut() {
+            nw.phrase.borrow_mut().set_forward(crnt_.tick - nw.origin);
+            if in_last_msr && nw.body_end > body_end {
+                // 今のループの最後の小節で追いかけたときは、今のループの終わりで新しい Phrase の頭に戻る
+                nw.body_end = body_end;
             }
         }
     }
-    /// 前後に１小節分の余白を追加
-    fn add_float_part(&self, mut msg: PhrData, tick_for_onemsr: i16) -> PhrData {
-        if msg.whole_tick != 0 {
-            if msg.auftakt == 0 {
-                msg.whole_tick += 2 * tick_for_onemsr; // 2 小節分
-                msg.evts.iter_mut().for_each(|evt| {
-                    evt.set_tick(evt.tick() + tick_for_onemsr); // 1 小節分
-                });
-                msg.ana.iter_mut().for_each(|ana| {
-                    ana.set_tick(ana.tick() + tick_for_onemsr); // 1 小節分
-                });
-            } else {
-                // auftakt がある場合は、後ろに１小節分だけ追加
-                msg.whole_tick += tick_for_onemsr;
+    /// phr_stock[phr_idx] から、body の時点で本体を始める instance を、A/B 交互に生成する。
+    /// body の時点かそれより後から本体を始める instance は置き換え、それより前からの instance は body で終わらせる
+    fn gen_instance(&mut self, body: AbsTick, estk: &mut ElapseStack, pbp: PartBasicPrm) {
+        fn retire(inst: &mut Option<PhrLoopWrapper>, body: AbsTick) {
+            if let Some(w) = inst {
+                if w.body_start >= body {
+                    w.set_destroy();
+                    *inst = None;
+                } else {
+                    w.phrase.borrow_mut().cut_at(body);
+                }
             }
         }
-        msg
-    }
-    /// 現在の PhraseLoop の状態を返す
-    fn get_crnt_phr_phase(&self, crnt_: &CrntTick) -> LoopPhase {
-        if let Some(phr) = self.crnt_phr() {
-            return phr.crnt_phase(crnt_);
-        }
-        LoopPhase::BeforeBeginPhr
-    }
-    /// 現在動作中の instance とは違う PhrLoopWrapper を生成する(交互)
-    fn gen_phr_alternately(
-        &mut self,
-        crnt_: &CrntTick,
-        estk: &mut ElapseStack,
-        pbp: PartBasicPrm,
-        replace_msr: Option<i32>, // 置き換える小節番号
-    ) {
-        let crnt_msr = replace_msr.unwrap_or(crnt_.msr);
+        retire(&mut self.phr_instance_a, body);
+        retire(&mut self.phr_instance_b, body);
+        self.del_at = None;
 
-        // 上書きをするべきかどうかを確認
-        let mut overwrite_a = false; // 置き換えフラグ
-        let mut overwrite_b = false; // 置き換えフラグ
-        if let Some(inst_a) = &self.phr_instance_a
-            && inst_a.begin_phr == crnt_msr
-        {
-            overwrite_a = true; // instance_a を置き換える
-            inst_a.set_destroy();
-        }
-        if let Some(inst_b) = &self.phr_instance_b
-            && inst_b.begin_phr == crnt_msr
-        {
-            overwrite_b = true; // instance_b を置き換える
-            inst_b.set_destroy();
+        let use_a = match (&self.phr_instance_a, &self.phr_instance_b) {
+            (None, Some(_)) => true,
+            (Some(_), None) => false,
+            _ => !self.a_is_gened_last,
+        };
+        if self.phr_idx >= self.phr_stock.len() {
+            self.phr_idx = 0;
         }
 
         // 現在の Phrase Data を取得（コピーせず参照する）
-        let phr_stock = &self.phr_stock[self.phr_idx];
+        let stock = &self.phr_stock[self.phr_idx];
         let beat_tick = estk.tg().get_beat_tick();
-        let evts = beat_filter(&phr_stock.evts, estk.get_bpm(), beat_tick.0, beat_tick.1); // Beat Filter 処理
+        let evts = beat_filter(&stock.phr.evts, estk.get_bpm(), beat_tick.0, beat_tick.1); // Beat Filter 処理
 
         // Phrase Loop Wrapper を生成
         let pinst = PhrLoopWrapper::new(
-            crnt_.tick_for_onemsr,
-            crnt_msr,
+            body,
             pbp,
             self.loop_id + 1, // loop_id をインクリメント
             self.turnnote,
             self.inst_part,
-            (phr_stock, evts),
+            (stock, evts),
+            estk.tg().meter_map(),
         );
-        if self.a_is_gened_last || overwrite_b {
-            // instance_b を使用
-            self.a_is_gened_last = false;
-            self.phr_instance_b = Some(pinst.clone());
-            estk.add_elapse(pinst.phrase);
-            self.del_b_ev = false;
-            self.del_a_ev = true; // instance_a を削除するイベント
-        } else if !self.a_is_gened_last || overwrite_a {
-            // instance_a を使用
-            self.a_is_gened_last = true;
-            self.phr_instance_a = Some(pinst.clone());
-            estk.add_elapse(pinst.phrase);
-            self.del_a_ev = false;
-            self.del_b_ev = true; // instance_b を削除するイベント
+        let elps: Rc<RefCell<dyn Elapse>> = pinst.phrase.clone();
+        estk.add_elapse(elps);
+        if use_a {
+            self.phr_instance_a = Some(pinst);
+        } else {
+            self.phr_instance_b = Some(pinst);
         }
+        self.a_is_gened_last = use_a;
         self.loop_id += 1; // loop_id をインクリメント
     }
     fn del_a(&mut self) {
