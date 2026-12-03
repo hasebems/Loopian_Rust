@@ -257,10 +257,12 @@ impl TickGen {
                 + self.tick_from_base;
             // 小節番号は切り捨てで決まるが、小節内 tick は四捨五入（と elastic）で出すので、
             // 小節の終わりで小節の長さに届くことがある。届くと絶対 tick が次の小節頭になり、
-            // 小節番号と食い違うので、小節の中に収める
+            // 小節番号と食い違うので、小節の中に収める。
+            // swing は拍の頭を前の拍に含めるので、小節頭の直後に −1 になることがある。
+            // そのままだと絶対 tick が前の小節に戻るので、0 以上にも収める
             let top = self.meter_map.msr_top(self.crnt_msr);
             let len = self.meter_map.msr_top(self.crnt_msr + 1) - top;
-            self.crnt_tick_inmsr = self.covert_to_elastic_tick(raw_tick_inmsr).min(len - 1);
+            self.crnt_tick_inmsr = self.covert_to_elastic_tick(raw_tick_inmsr).clamp(0, len - 1);
             self.crnt_tick = top + self.crnt_tick_inmsr;
             if self.rit_pending && self.is_over(self.start_mt) {
                 self.start_rit(self.crnt_time);
