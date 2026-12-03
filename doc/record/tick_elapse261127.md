@@ -1,18 +1,20 @@
-# elapse の時間表現を tick に一本化する検討（構想段階）
+# elapse の時間表現を tick に一本化する
 
-2026-11-27 時点の考察。まだ実装はしていない。
+2026-11-27 に検討を始めた。ステップ 1〜3 は 2026-11-30 までに実装した。ステップ 4.1 は 2026-12-04 に実装した。ステップ 4.2 以降はまだ実装していない。
 
 ## 1. 目的
 
 1. 演奏中の位置を `msr / tick`（小節番号 + 小節内 tick）ではなく、**再生開始からの通算 tick（絶対 tick）だけ**で表す。UI に出す measure / beat はそこから換算する
 2. PhrLoopManager の A/B 二つの instance ののりしろを、1 小節から **480 tick** に縮める
 3. （将来）小節頭でしか loop が始まらない今の仕様をやめ、任意のタイミングで loop を始められるようにする
+4. 再生中に入力したフレーズを、次の小節頭を待たず、入力した直後から追いかけ再生で鳴らす（ステップ 5）
+5. play・resume してから鳴り始めるまでの待ち時間を、1 小節から 480 tick にする（ステップ 5）
 
 ## 2. 決めたこと
 
 ### 2.1 方針
 
-- **当面、目に見える仕様は変えない**。1〜2 は「何が鳴るか」も、画面やコンソールに出るもの（デバッグ用の `println!` を含む）も変えずに行う。3 はその後に仕様を決めてから行う。ただし、演奏中の `set.meter` の動きは今と同じでなくてよく、是々非々で決める
+- **目に見える仕様は、原則として変えない**。1〜2 は「何が鳴るか」も、画面やコンソールに出るもの（デバッグ用の `println!` を含む）も、原則として変えずに行う。前の動きが明らかにおかしいところ（rit. と拍子変更の重なり、拍子変更のあとのループのずれなど）は直し、直したものは 2.3〜2.5 と各ステップの「前と変わること」に書く。3 はその後に仕様を決めてから行う。4〜5 は仕様の変更としてステップ 5 で行う
 - **MeterMap（小節の目盛り）は演奏スレッドだけが持ち、絶対 tick と小節・拍の変換は elapse の中で行う**。スレッド間では共有しない
 - **小節という概念は残す**。拍子・テンポ変更、fine、rit.、composition、pedal、flow は小節・拍に結びついている。「時刻は絶対 tick、小節は絶対 tick から引く目盛り」と分ける
 - **のりしろは 480 tick の定数にする**。**こうすることで、次のループの中身を決める時点が「終了 1 小節前の小節頭」から「本体の開始の 480 tick 前」に移る**。切り替えの締め切りが遅くなり、判断が小節頭から切り離される。これは**仕様ではなく非機能性能の改善**として、今回やりたいことの一つ
@@ -21,8 +23,8 @@
 
 | # | 内容 | 決定 |
 |---|---|---|
-| 1 | 絶対 tick の型と、最大小節数 | 中身は `i32` の newtype（`struct AbsTick(i32)`）。小節内 tick（`i32`）と混ぜるとコンパイルエラーになる。最大小節数は 99999 とし、99999 小節目が終わったら再生を止める（4/4・120 BPM で約 55 時間）。99999 小節でも、1 小節が 21474 tick（4/4 で約 11 小節ぶん）までなら i32 に収まる。「起きない」は番兵の値（今の `FULL` = 10000 小節）ではなく、`next()` の戻り値の enum（`NextTick::Never`）で表す（6.2） |
-| 2 | 拍子変更を予約したときの、小節頭の tick | 拍子変更は入力した時点ではなく、次の小節頭で反映される（`beat_stock` に置いておき、`measure_top` で TickGen に渡す）。そのため、予約が入ると、その先の小節頭の tick が変わる（例: 4/4 の途中で 3/4 を予約すると、2 つ先の小節頭は今から 1920+1920 ではなく 1920+1440 になる）。予約も MeterMap に「次の小節頭から 3/4」として入れる。Elapse は小節頭の tick を持ち続けず、いつも MeterMap に聞く。こうすると、Elapse 側は予約を意識しなくてよい |
+| 1 | 絶対 tick の型と、最大小節数 | 中身は `i32` の newtype（`struct AbsTick(i32)`）。小節内 tick（`i32`）と混ぜるとコンパイルエラーになる。最大小節数は 99999 とし、99999 小節目が終わったら再生を止める（4/4・120 BPM で約 55 時間）。99999 小節でも、1 小節が 21474 tick（4/4 で約 11 小節ぶん）までなら i32 に収まる。「起きない」は番兵の値（前の `FULL` = 10000 小節）ではなく、`next()` の戻り値の enum（`NextTick::Finished`）で表す（6.2） |
+| 2 | 拍子変更を予約したときの、小節頭の tick | 拍子変更は入力した時点ではなく、次の小節頭で反映される（`beat_stock` に置いておき、`measure_top` で TickGen に渡す）。そのため、予約が入ると、その先の小節頭の tick が変わる（例: 4/4 の途中で 3/4 を予約すると、2 つ先の小節頭は今から 1920+1920 ではなく 1920+1440 になる）。予約も MeterMap に「次の小節頭から 3/4」として入れる。Elapse は小節頭の tick を持ち続けず、いつも MeterMap に聞く。こうすると、Elapse 側は予約を意識しなくてよい。予約は「次の小節頭より後」にしか効かないので、Part が覚えている次の小節頭は予約で変わらない。小節頭以外の予定（音を止める時点など）は、予定を立てたときの MeterMap で決まる（ステップ 2 の「前と変わること」） |
 | 3 | 移行のしかた | 先に名前だけを変える（`CrntMsrTick` → `CrntTick`、フィールドの `tick` → `tick_in_msr`）。名前の置き換えは、漏れがあればコンパイラが見つける。そのあとで `tick: AbsTick` を足し、少しずつ置き換える。名前を変えずに `tick` の意味だけを変えると、使う側の間違いをコンパイラが見つけられないので、その順にはしない |
 | 4 | composition を tick 化したとき、拍子変更で和音の位置を「拍番号」で保つか「tick」で保つか | 今と同じ（拍番号で保つ）。今の `reunfold` の動きを確認して合わせる |
 | 5 | ループの周期と、のりしろの持ち方 | 今は `add_float_part` がのりしろを `whole_tick` に足し、instance 側で小節数に割り戻して（`max_loop_msr`）次の instance を作る小節を決めている。のりしろを 480 にすると割り切れなくなる。**データは今と同じく、のりしろを tick 0 から置き、イベントをのりしろの分だけ後ろにずらす**（前にずれる音もデータ内で 0 以上に収まり、`clamp(0, whole_tick)` などの今の処理がそのまま使える）。周期は `whole_tick` からのりしろを引いて出し、次の instance の開始は「今の instance の開始 + 周期」とする。小節数への換算はしない |
@@ -79,7 +81,7 @@
 
 ## 3. やること（実装の順番）
 
-途中のステップで全体が正しく動く必要はない。途中の状態を正しく動かすためだけの実装はしない。`cargo test` と、CLAUDE.md の約束の IAC Driver の Note On の間隔の確認は、動く状態になった区切りで行う。ステップ 1〜2 は振る舞いを変えないので、同じ入力で Note On の並びが変わらないことを確かめられる。ステップ 3 も仕様は変えないが、次のループの中身を決める時点が変わる（2.1）
+途中のステップで全体が正しく動く必要はない。途中の状態を正しく動かすためだけの実装はしない。確認は、動く状態になった区切りで、`cargo test` と、模擬時計（または実時間）で ElapseStack を動かして Note On / Off の並びを前のコミットと比べる一時的なテストで行う。IAC Driver での間隔の実測は行わない。ステップ 1〜2 は原則として振る舞いを変えないので、同じ入力で Note On の並びが変わらないことを確かめられる。ステップ 3 も仕様は変えないが、次のループの中身を決める時点が変わる（2.1）
 
 ### ステップ 1: MeterMap を作り、TickGen が絶対 tick を出す
 
@@ -91,6 +93,12 @@
 4. 99999 小節目が終わったら再生を止める（2.2-1）
 5. 単体テスト: `gen_tick()` は `Instant` を引数に取るので、合成した時刻で決定的にテストできる。今の TickGen と同じ (msr, tick) が出ることを、拍子変更・テンポ変更・rit.・fermata・elastic を含めて確認する
 
+2026-11-28〜29 に実装した。
+
+- `AbsTick` と `MeterMap` は `elapse/meter_map.rs`。最大小節数は `MAX_MEASURE`（`common/lpnlib.rs`）
+- rit. は、前と同じく rit. を始めた小節の頭からの積算 tick を RitGen が出し、`base_tick` に足して絶対 tick にする。rit. の間は拍子が変わらない（2.4）ので、RitGen の中は 1 つの拍子の `tick_for_onemsr` で計算してよい
+- テスト: `test/tickgen_ref.rs` に前の TickGen（2b1e76f）を写し、`test/test_tickgen.rs` で同じ操作に対して同じ (msr, tick) が出ること、絶対 tick が「小節頭 + 小節内 tick」であることを確かめた。2.3〜2.5 で仕様を変えたところは、新しい動きを確かめるテストにした。`test/test_meter_map.rs` は MeterMap の換算と予約
+
 ### ステップ 2: Elapse を絶対 tick に
 
 詳細: 6.2
@@ -101,6 +109,25 @@
 4. 小節頭で起きる Elapse は `next()` で `meter_map.next_msr_top(now)` を返す
 
 影響範囲が一番広い（全 Elapse の `next()` と `process()`）が、変更自体は機械的。
+
+2026-11-29 に実装した。
+
+- 優先度つきキューは `elapse/elapse_queue.rs` の `ElapseQueue`。キーは (絶対 tick, 優先度, seq)。seq は `elapse_vec` に入れた順の番号で、前の「同じ時点・同じ優先度なら `elapse_vec` の順」をそのまま保つ。`Max Debcnt` と `elapse_vec.len()` の意味は変わらない
+- fermata 中は floating な Elapse（Note）だけが `imaginary_tick` まで進むので、floating とそれ以外でキューを分け、両方の先頭のうち処理すべきものの小さいほうを取り出す
+- 取り出すときに先頭を今の `next()` と照らし、消えたもの・`Finished` は捨て、遅くなったものは入れ直す。早まったものはこれでは見つけられない。早まるのは message（phrase、sync、拍子、start / clear など）と MIDI 受信のときだけなので、そのあとで全 Elapse を入れ直す
+- `imaginary_tick` は `Option<AbsTick>`（fermata の小節頭 + 経過）にし、次の小節頭の 1 tick 前で止める。前は「同じ小節の中だけ比べる」ことで、fermata 中に次の小節以降のイベントが起きなかったので、それを保つ
+- Loop の内部（`calc_serial_tick` / `gen_msr_tick` / `first_msr_num` など、小節で数える部分）はステップ 3 で直す。ステップ 2 では、そこで出した (小節, 小節内 tick) を `msr_top(小節) + 小節内 tick` で絶対 tick にして Elapse に渡す
+- TickGen の小節内 tick を、小節の長さ未満に収めた。小節番号は経過 tick の切り捨てで決まるが、小節内 tick は四捨五入（と elastic）で出すので、小節の終わりで小節の長さ（4/4 なら 1920）に届くことがあった。前は (小節, 小節内 tick) で比べていたので、届いても次の小節の予定は起きなかった。絶対 tick で比べると次の小節頭に届き、Part が前の小節番号のまま小節頭の処理をして、次のループの instance を作る時点がずれた（ループの 2 回目以降で冒頭の音がすぐ切れる、2 回目が鳴らない、など）。`test_tickgen.rs` に、小節内 tick が小節の長さ未満であることの確認を足した
+- テスト: `test/test_elapse_queue.rs` で、ランダムな操作（追加、process 後の入れ直し、外から遅らせる・消す、message のあとの入れ直し、fermata）に対して、前の全走査と同じ順に取り出すことを確かめた
+
+前と変わること（鳴る音は変わらない見込み）:
+
+- 予定の絶対 tick は、予定を立てたときの MeterMap で決まる。拍子変更の予約がその予定より前に入ると、前の (小節, 小節内 tick) で持っていたときとは位置がずれる。たとえば、2 小節以上先で音を止める予定（長い音）が、新しい拍子の小節に入る場合。前は今の小節の長さで繰り上げていたので、新しい拍子では長さが変わっていた。今は tick 数（長さ）が保たれる。ループの音は、拍子を変えると sync で作り直されるので、ほぼ影響しない
+- 消えた Elapse（`destroy_me()` が true）は、キューから取り出さない。前は時点が来ると選んでいたが、その `process()` は何もしなかった
+- Flow の最初の小節頭の処理が、1 小節目ではなく再生を始めた小節から起きる（終わった音を `note_stock` から外すだけで、音は変わらない）
+- 小節内 tick が小節の長さに届いたとき、前はありえない拍（4/4 の 5 拍目）の拍頭（`UiMsg::NewBeat(4)`、Flow の和音の MIDI 出力）と、その拍の表示を出していた。今は出ない
+
+確認: 一時的なテストで ElapseStack を実時間で 20 秒動かし（8 音のフレーズ + composition、`verbose` の表示）、Note On / Off の並びが直前のコミット（f39e7ca）と同じであることを確かめた。IAC Driver での間隔の実測は、準備が大がかりなので行っていない
 
 ### ステップ 3: ループの内部を tick にし、のりしろを 480 tick にする
 
@@ -119,22 +146,159 @@
 
 ロジックが一番込み入っている（`PhrLoopManager::msrtop` の分岐、追いかけ再生、variation の先読み）。
 
+2026-11-29 に実装した。
+
+- `PhrLoopWrapper` は `origin`（データの tick 0）、`body_start`（本体の開始。小節頭）、`body_end`（本体の終わり = `body_start` + 周期）を絶対 tick で持つ。`LoopPhase` と `begin_phr` / `end_cnct` / `max_loop_msr` はなくした。表示用の「何小節目 / 全何小節」だけは、作ったときに `body_msr` と `loop_msrs` を出しておく
+- のりしろは `LOOP_MARGIN`（480）。`PhrStock::with_margin` が、アウフタクトなしはイベントを 480 後ろにずらし、アウフタクトは 6.4 の式で弱起の前の休符を読み飛ばす（`lead` = 480 + 弱起の長さ）。周期は `whole_tick - lead`。弱起の長さは、予約を含めた最後の拍子の 1 小節で出す（cmd は予約した拍子で変換して送ってくるため）
+- 次のループを決める時点は「最後に作った instance の `body_end` − `phr_stock[0].lead`」。次のループは必ず Normal（`phr_stock[0]`）から作るので、その lead を使う。決めたら `decided` を立てる（繰り返さないときも、二度決めないため）
+- 小節指定・variation は、小節頭で次の小節頭から始まるものを `reserved_start`（本体の開始, Phrase）として予約し、「本体の開始 − その Phrase の lead」で作る。先読みは今と同じ 1 小節
+- `Part::next()` は「次の小節頭」と `PhrLoopManager::next_decision()` の早いほう。小節頭では composition・variation の確認・予約・追いかけ再生・key 変更、判断の時点では instance の生成（`PhrLoopManager::decide`）と分けた
+- `del_a_ev` / `del_b_ev` はなくした。instance を作るとき、同じ時点かそれより後から本体を始める instance は置き換え（`set_destroy`）、それより前からの instance は新しい本体の開始で `PhraseLoop::cut_at` により終わらせる（記譜上の tick がそこに達したら、イベントを鳴らさずに終わる）。後ろののりしろはないので、ループの終わりでは自然に終わる。`phrase = []` のときだけ、次の小節頭で両方を消す（`del_at`）
+- 追いかけ再生は、今のループの `body_start` にそろえて作り、`set_forward(今 − origin)` で経過 tick まで読み飛ばす。今のループの最後の小節で追いかけたときは、新しい instance の `body_end` を今のループの終わりにし、そこで新しい Phrase の頭に戻す（前と同じ）
+- `PhraseLoop` は `Loop` trait をやめ、`origin: AbsTick` から直接計算する。broken / cluster パターンの小節は、イベントの絶対 tick を MeterMap で小節に換算して出す。`Loop` trait は PedalLoop だけが使う
+- `CompositionMap` は、和音を拍ごとの表（`[msr][beat]`）から、和音が変わる拍とイベントのある拍だけの、ループ内の (小節, 拍) の昇順の配列にし、二分探索で引く。位置は拍番号のままなので、`reunfold` の動き（増えた拍は小節の最後の拍を写す、減った拍は捨てる）は今と同じ。`damper_map` は値が入ることがなかった（`last_pedal` が常に None）ので消した
+
+マニュアルの修正候補（まだ直していない）:
+
+- `doc/manual.md` の弱起の **<注意!>**（277 行付近）: 締め切りが「最後の小節の頭」から「弱起の部分が鳴り始める前」になったので、「弱起のフレーズの次に再生するフレーズは、最後の小節で弱起の部分が鳴り始めてから入力すると、弱起の部分が途中まで鳴ってしまう。従って、弱起の部分が鳴り始める前に入力するか、弱起のフレーズに `//` を入れ、繰り返さないようにするなど注意が必要である」に直す
+- `doc/manual_en.md` の弱起の **<Note!>**（259 行付近）: 同じ内容を英語で直す
+
+前と変わること:
+
+- 拍子変更のあとのループが、新しい拍子の小節頭からずれずに始まる。前は、送り直されたフレーズに前の拍子の 1 小節ぶんののりしろを足していたため、4/4 → 3/4 で 1 拍遅れて始まり、最初の音が鳴らなかった（4 章の「拍子変更時のループ」）。今はのりしろが拍子によらない
+- 次のループの instance を作る時点が、ループの最後の小節頭から、次の本体の開始の lead 前（アウフタクトなしは 480 tick 前）になった。それより前に入力したフレーズは、次のループから鳴る
+- 弱起のフレーズにも前ののりしろ（480）ができ、弱起の頭の装飾音符などが鳴る場所ができた
+- composition の `@n` を参照したときに、その variation がまだ届いていなければ、予約を持ち越さない。前は予約が残り、あとで variation が届いた次の小節頭で突然始まった
+- 同じ tick に複数のパートの音があるとき、MIDI の送り順が変わることがある（instance を作る順が変わるため）
+
+確認:
+
+- `test/test_cmps_map.rs`: 前の拍ごとの表の作り方を残し、ランダムな和音の並びと拍の数の変更に対して、`scan_chord` と `gen_damper_ev_map` が同じ結果を返すことを確かめた
+- 一時的なテストで、時刻を 1ms ずつ進めて ElapseStack を動かし（散らしなし）、直前のコミット（ab9ea90）と Note On / Off を比べた。ループ、差し替え（長い・短い、ループの途中・最後から 2 小節目・最後の小節）、アウフタクト（A2, A3, variation）、variation と小節指定、装飾音符とアルペジオ、2 パートと `sync.left` は、同じ tick の中の順を除いて同じ。`sync`・`set.meter(3/4)`・stop / resume・`[]` を含む場合は、拍子変更のあとだけ上のとおり変わった
+- IAC Driver での間隔の実測はしていない
+
+残っていること:
+
+- 弱起の長さ + 480 が 1 小節より長いとき（`A1:`）、variation・小節指定の先読みが 1 小節なので、判断が遅れ、過ぎた分の弱起の音がまとめて鳴る → `A1:` は弱起として意味をなさないので、指定できないようにする（ステップ 4.2）。そうすれば lead は 1 小節以下になる
+- 4 章の「resume の直後」の確認
+
+### ステップ 4: 残りの修正（swing、弱起の拍、Pedal）
+
+4.1 は実装した。4.2・4.3 はまだ実装していない。
+
+#### 4.1 swing で小節頭の直後に tick が戻るのを直す
+
+`swing_tick` は `raw_tick_inmsr - 1.0` で拍の頭を前の拍に含めるので、小節頭の直後（`raw_tick_inmsr` が 1 未満）で小節内 tick が −1 になることがある（`rate` が 1.5 未満、つまり depth が小さいとき）。`gen_tick` は小節内 tick の上だけを小節の長さ未満に収めていて、下は収めていないので、絶対 tick が前の小節に 1 tick 戻り、小節番号と食い違う（コードを読んで見つけた。動かしての確認はしていない）。
+
+- 小節内 tick を 0 以上にも収める（`0..len`）。小節頭の直後は 0 のままになり、そこから増える
+- 拍の途中の拍頭では、−1 は前の拍の終わりに入るだけなので、単調性は変わらない
+- 確認: `test_tickgen.rs` に、swing の depth を小さくして小節頭の直後を合成時刻で通し、小節内 tick が 0 以上で、絶対 tick が単調に増えることの確認を足す
+
+2026-12-04 に実装した。
+
+- `gen_tick` で、小節内 tick を `min(len - 1)` から `clamp(0, len - 1)` にした
+- テスト: `test_tickgen.rs` の `swing_keeps_tick_monotonic_at_msr_top`。swing の depth 1・3・5 で、50µs ごとに 10 秒（5 小節）通す。直す前は depth 1 で、再生開始の直後に小節内 tick が −1 になって失敗することを確かめた
+
+前と変わること:
+
+- swing の depth が小さいとき、小節頭の直後の 1 tick 足らずの間、絶対 tick が前の小節に戻らなくなった。鳴る音は変わらない見込み（戻った tick に予定のある Elapse はすでに処理済み）
+
+#### 4.2 弱起は、小節の中から始まるものだけを指定できるようにする
+
+`A1:` は 1 拍目から始まる「弱起」で、1 小節まるごとが弱起になり、意味をなさない。ステップ 3 の「残っていること」の、lead が 1 小節を超えて判断が遅れる問題は、これでしか起きない。
+
+- cmd（`txt2seq_phr.rs` `divide_atrb`）で、弱起の開始 `(n − 1) × 480` が 1 小節の中（0 より大きく、変換する拍子の 1 小節の tick 数より小さい）になる `An:` だけを受け付ける。4/4 なら `A2:`〜`A4:`、3/8 なら `A2:` だけ。それ以外（`A1:`、`A0:`、4/4 の `A5:` など）は入力エラーにして、フレーズを受け付けない
+- これで lead（480 + 弱起の長さ）は 1 小節以下になる。lead がちょうど 1 小節（4/4 の `A2:` など）のときは、variation・小節指定の予約と instance の生成が同じ小節頭になるので、同じ `process` の中で予約のあとに生成されることを確かめる
+- 確認: `test_general.rs` などで、受け付ける `An:` と受け付けない `An:` を拍子ごとに確かめる
+
+#### 4.3 PedalLoop を絶対 tick にする
+
+PedalLoop だけが、小節で数える `Loop` trait（`calc_serial_tick` / `gen_msr_tick`、`first_msr_num`）を使っている。PhraseLoop と同じく `origin: AbsTick` から計算する形にし、`Loop` trait をなくす。
+
+- 経過は `crnt.tick − origin`、次のイベントは `origin + t`。`evt_msr` などの小節番号は、要るところだけ MeterMap で出す
+- `restart`（start で `first_msr_num` を置き直す）は、start で `origin` を置き直す形にする
+- 確認: 模擬時計で、damper の On / Off の並びが前のコミットと同じであることを確かめる（拍子変更をまたぐ場合は、ステップ 2 の「前と変わること」と同じく tick 数が保たれる）
+
+### ステップ 5: 仕様の変更（追いかけ再生、再生開始）
+
+まだ実装していない。ステップ 3 で tick にしたことを使い、小節単位で管理していたために残っていた待ち時間を短くする。
+
+#### 5.1 追いかけ再生を、入力した直後から行う
+
+新しいフレーズを、入力（return）した直後から鳴らす（1 章の 4）。今は、入力した次の小節頭で追いかけ再生している。これは小節単位で管理していたときの名残りで、ステップ 3 のあとは、instance は絶対 tick で動き、`set_forward` は経過 tick で、古い instance の置き換え・`cut_at` はどの tick でもできるので、小節頭を待つ理由はない。
+
+決めたこと:
+
+- 追いかけ再生は、Normal のフレーズを受け取ったその時点（以下 `now`）で行う。次の拍頭などへの量子化はしない
+- 追いかけるのは、今と同じく、今のループの本体の途中で、新しいフレーズの周期が今のループの周期以上のときだけ。短いときは追いかけず、今と同じく次のループの頭から切り替える
+- 鳴っている音・鳴り始めた音には対処しない。古い instance が `now` より前に出した音（伸びている音、アルペジオで前に出た音、broken / cluster パターンのその小節の残り）はそのまま鳴る。新しいフレーズの、`now` より前から始まる音は鳴らさない
+
+動き:
+
+1. `append_phrase` で、`body_start <= now < body_end` で周期が同じか長いとき、その場で `chasing_play` を呼ぶ。新しい instance は今のループの `body_start` にそろえて作り、`set_forward(now − origin)` で `now` より前のイベントを読み飛ばす。古い instance は `gen_instance` の置き換えで `now` に消える
+2. 今のループの最後の小節で追いかけたときは、今と同じく、新しい instance の `body_end` を今のループの終わりにし、そこで新しいフレーズの頭に戻る
+3. 次のループの決定点（`body_end` − lead）を過ぎてからの入力は追いかけない。今と同じく、次のループの instance を新しいフレーズで作り直し、`body_end`（次の小節頭）から新しいフレーズを頭から鳴らす
+4. 本体の開始前（のりしろの間）に入力したときは、今と同じく、同じ `body_start` で作り直す
+5. `NewPhraseEvent::WithChasing` と、`msrtop` での追いかけ再生をなくす。`new_phrase` は、短いフレーズを次のループで切り替える予約だけになる
+
+確認: 一時的なテスト（ステップ 3 と同じ模擬時計）で、ループの途中・最後の小節・のりしろの間の入力について、古いフレーズの音が `now` で止まり、新しいフレーズの `now` 以降の音が鳴ることを確かめる。決定点のあとと短いフレーズの入力は、ステップ 3 と同じ出力になることを確かめる
+
+マニュアルの修正候補（まだ直していない）:
+
+- `doc/manual.md` の Phrase の説明（201 行付近）: 「再生中に、今のフレーズと同じかそれより長いフレーズを入力すると、入力した直後から、新しいフレーズのループ内の同じ位置に切り替わる。すでに鳴っている音はそのまま鳴る。短いフレーズは、今のループが終わってから切り替わる」を足す
+- `doc/manual_en.md` の Phrase の説明: 同じ内容を英語で足す
+
+#### 5.2 play・resume してから鳴り始めるまでを 480 tick にする
+
+今は、play すると 0 小節目がまるごとのりしろになって何も鳴らず、フレーズは 1 小節目の頭から鳴る（4/4 なら 1920 tick 待つ）。resume も同じ手順を通るので、再開した小節 M がまるごと鳴らず、フレーズは M+1 から鳴る（4 章の「resume の直後」）。instance を A/B の交互にしたときからこうなっている。ステップ 3 でのりしろは 480 tick になったが、時刻は鳴らし始める小節の 1 小節前の頭から進むので、待つ時間は 1 小節のまま。
+
+以下、フレーズを鳴らし始める小節を S とする。play は S = 1、resume は S = M（M = 0 で resume したときは play と同じく S = 1）。
+
+決めたこと:
+
+- フレーズは S の頭から鳴る。play は今と同じ。resume は今より 1 小節早く、再開した小節 M の頭からフレーズの頭が鳴る（マニュアルの「その小節の先頭から再生を再開する」に合う）。ループの続きからではなくフレーズの頭から鳴るのは今と同じ
+- 時刻を「S の頭 − 開始ののりしろ」から進める。S の前の小節は、終わりの開始ののりしろの分だけになる
+- 開始ののりしろは、全パートの lead の最大（アウフタクトなしは 480、`An:` は 480 + 弱起の長さ）。フレーズのないパートは 480 とみなす。ステップ 4.2 で弱起の拍を制限するので、lead は 1 小節を超えない
+- resume は、止めた位置より前に時刻が戻る。音が 1 拍遅れて鳴りだすのはよい
+- UI には、戻った小節・拍を見せない。開始ののりしろの間は、鳴り始めの位置（S の 1 拍目）のまま止めておく（play でも同じにする）。のりしろの間であることを表示するかは、実装して動きを確かめてから決める
+
+動き:
+
+1. `ElapseStack::start` で、全パートの lead の最大から開始ののりしろを出す。今ある `first_beat`（全パートの弱起の拍を集めているが、使われていない）を、これに置き換える
+2. `TickGen::start` は、`base_tick` を「S の頭 − 開始ののりしろ」にする。小節番号は S − 1、小節内 tick が途中から始まる
+3. 各 Elapse の `start(at)` の `at` を、この開始の tick にする。Part は、start 直後の処理（composition の前倒し、variation の確認、instance の生成）を S − 1 小節目の途中で行い、本体は S の頭から始める（`begin_phr_ev` のまま）
+4. `CmpsLoopMediator::msrtop` の start 直後の分岐は、小節番号（`crnt_.msr == 0` / `== 1`）で決めているので、S からの相対で決めるように直す
+5. 鳴らし始める小節の頭で起きていた処理（`measure_top` での拍子・テンポの反映、Pedal・Flow の最初の処理）が、S − 1 小節目の途中から始めても抜けたり二重に起きたりしないようにする
+6. 開始ののりしろの間は、`TickUi` に S の 1 拍目を送り、`NewBeat` / `NewMeasure` を送らない。最初の `NewMeasure` は S の頭で送る
+7. fermata 明けの resume では、fermata の間から残っている Elapse（伸びている音の Note Off など）は、時刻が戻った分だけ遅れる。これには対処しない
+
+鳴り始めるまでの時間: 弱起のフレーズは、開始ののりしろのあと弱起の部分から鳴るので、play・resume から最初の音までは、アウフタクトの有無によらず 480 tick になる（4/4 の `A3:` なら、時刻は S の頭 − 1440 から進み、480 tick 後に弱起が鳴る）
+
+確認: 模擬時計で、play・resume（stop のあと、fermata 明け）から最初の Note On までが、アウフタクトなし・`A2:`・`A3:` で 480 tick になることを確かめる。play のそれ以降の出力は、5.1 のあとの出力から、時刻が「1 小節 − 開始ののりしろ」だけ早まるだけであることを確かめる。開始ののりしろの間に UI へ送る小節・拍が S の 1 拍目であることを確かめる
+
+マニュアルの修正候補（まだ直していない）:
+
+- `doc/manual.md` の `play`（158 行付近）・`resume`: 「play・resume してから 1 拍（480 tick）後に鳴り始める。弱起のフレーズは弱起の部分から鳴り始め、1 小節目（resume は再開した小節）の頭から本体が鳴る」を足す
+- `doc/manual_en.md` の `play`・`resume`: 同じ内容を英語で足す
+
+### ステップ 6: マニュアルを直す
+
+全ステップが終わってから、まとめて `doc/manual.md` / `doc/manual_en.md` を直す。各所の「マニュアルの修正候補」（2.3、2.4、2.5、ステップ 3、5.1、5.2）に加えて、4.2 の弱起の拍の制限（`doc/manual.md` の弱起表現機能（273 行付近）に「n は 2 以上で、小節の中の拍を指定する」）を反映する。
+
 ## 4. 注意点・リスク
 
 - **デバッグ表示を保つ**: `<New measure! ...>` の `Max Debcnt`（1 回の `periodic` で処理したイベント数の最大）と `elapse_vec.len()` は、ステップ 2 で優先度つきキューにしても同じ意味の値を出す。小節頭に出る表示なので、ステップ 2 以降で小節頭の処理を `next_msr_top` に変えても、出るタイミングと内容を変えない
 - **拍子変更をまたぐ予約**（2.2-2）: ここを曖昧にすると、拍子変更の直後に小節頭の処理が 1 回飛ぶ・二重に起きる、といったバグになりやすい
-- **elastic と単調性**: elastic は「小節内位置 → 小節内位置」の変換で、小節の頭と終わりは動かないので、絶対 tick にしても小節をまたいで逆行しない。swing の `raw_tick_inmsr - 1.0` まわりは、拍頭付近で 1 tick 程度戻らないか確認する
-- **fermata の再開点**: fermata 明けに通常の tick がどこから再開するか（今は小節頭 = tick 0 から）を変えない
-- **A/B の削除のタイミング**: のりしろを縮めると重なる時間が短くなる。`del_a_ev` / `del_b_ev` を tick に変えるとき、まだ鳴らすイベントを持つ instance を消さない
-- **variation の先読み**: `Part::process` の `check_variation(future)` は composition の 1 小節先を見ている。`CmpsLoopMediator::msrtop` の `crnt_.msr == 0` の特別扱い（composition の前倒し生成）も 1 小節の先読みが前提。ステップ 3 では「次の本体の開始位置の variation」を絶対 tick で引く形に書き直す
-- **`PhraseAs::Measure(n)`**: 今は小節頭で `crnt_.msr + 1 == n` を見ている。ステップ 3 では「n 小節目の頭 − のりしろ」で判断する
-- **再生開始直後**: 今は start 後の 0 小節目がのりしろで、フレーズは 1 小節目から鳴る。これは仕様なので変えない。instance の開始を「1 小節目の頭 − 480」にする
+- **elastic と単調性**: elastic は「小節内位置 → 小節内位置」の変換で、小節の頭と終わりは動かないので、絶対 tick にしても小節をまたいで逆行しない。ただし swing は、`raw_tick_inmsr - 1.0` で拍の頭を前の拍に含めるため、小節頭の直後（`raw_tick_inmsr` が 1 未満）で小節内 tick が −1 になることがある（`rate` が 1.5 未満、つまり depth が小さいとき）。`gen_tick` は小節内 tick の上だけを小節の長さ未満に収めていて、下は収めていないので、絶対 tick が前の小節に 1 tick 戻る → ステップ 4.1 で、下も 0 に収めるようにした
+- **fermata の再開点**: fermata 明けに通常の tick がどこから再開するか（今は小節頭 = tick 0 から）を変えない → ステップ 5.2 で、再開した小節の頭 − 開始ののりしろから進めるようにする
+- **A/B の削除のタイミング**: のりしろを縮めると重なる時間が短くなるので、まだ鳴らすイベントを持つ instance を消さない → ステップ 3 で `del_a_ev` / `del_b_ev` をなくし、古い instance は新しい本体の開始で `cut_at` により終わらせるようにした
+- **variation・`PhraseAs::Measure(n)` の先読み**: `Part::process` の `check_variation(future)` は composition の 1 小節先を見ている。`CmpsLoopMediator::msrtop` の `crnt_.msr == 0` / `== 1` の特別扱い（composition の前倒し生成）も 1 小節の先読みが前提 → ステップ 3 では先読みを 1 小節のまま残し、小節頭で次の小節頭から始まるものを予約して、instance は「本体の開始 − lead」で作るようにした。lead が 1 小節を超えると判断が遅れるので、超えないように弱起の拍を制限する（ステップ 4.2）。`CmpsLoopMediator` の特別扱いはステップ 5.2 で直す
+- **再生開始直後**: 今は start 後の 0 小節目がのりしろで、フレーズは 1 小節目から鳴る → ステップ 5.2 で、0 小節目を開始ののりしろの分だけにする
 - **resume の直後**: resume（stop のあと・fermata 明け）は最初からの再生と同じ手順を通る。`PhrLoopManager::start()` が A/B の instance を消し、再開した小節 M を頭に作り直すため、M がのりしろになって鳴らず、フレーズは M+1 から頭に戻って鳴る。マニュアルの「その小節の先頭から再生を再開する」と合っていない。instance を A/B の交互にしたときからの問題と思われる。のりしろが 480 tick になれば、鳴らないのは M の最初の 480 tick だけになるので、それでよしとなる可能性が高く、今は直さない。ステップ 3 のあとで、次の 2 点を確かめる
-    - M の頭の 480 tick が欠けるのを許すか（instance の開始を「M の頭 − 480」にすると、過ぎた分のイベントがすぐ鳴る）
+    - M の頭の 480 tick が欠けるのを許すか（instance の開始を「M の頭 − 480」にすると、過ぎた分のイベントがすぐ鳴る）→ ステップ 5.2 で、時刻を「M の頭 − 開始ののりしろ」に戻し、M の頭からフレーズを鳴らすことにした
     - ループの続きから鳴らさず、フレーズの頭に戻るのでよいか。あわせて、`CmpsLoopMediator::start()` は `first_msr_num = 1` 固定で、composition の位置は絶対小節から決まるため、フレーズの頭と composition の頭がずれることがある（コードからの推測で、未確認）
-- **拍子変更時のループ**: 拍子を変えると、cmd が全フレーズを新しい拍子で変換し直して送り直す（`change_meter` → `send_all_vari_and_phrase`。各小節の、新しい小節の長さからはみ出した音は捨てられる）。送り直したフレーズは拍子が反映される次の小節頭より前に届くので、今は `add_float_part` が前の拍子の 1 小節ぶんののりしろを足し、そのあと新しい拍子で `max_loop_msr` を出している。ステップ 3 でどう動くべきかを決める（2.1）
+- **拍子変更時のループ**: 拍子を変えると、cmd が全フレーズを新しい拍子で変換し直して送り直す（`change_meter` → `send_all_vari_and_phrase`。各小節の、新しい小節の長さからはみ出した音は捨てられる）。送り直したフレーズは拍子が反映される次の小節頭より前に届くので、今は `add_float_part` が前の拍子の 1 小節ぶんののりしろを足し、そのあと新しい拍子で `max_loop_msr` を出している。ステップ 3 でどう動くべきかを決める（2.1）→ ステップ 3 で、のりしろを拍子によらない 480 にしたので、新しい拍子の小節頭から始まるようになった
 - **のりしろの途中での入力・sync**: 小節の終わり近くで入力や sync があると、のりしろの一部がすでに過ぎている。過ぎた分のイベントはすぐ鳴る（今も同じで、悪化はしない）
-- **優先度つきキューの入れ直し**: `process()` のあとで `next()` が変わるので、処理したら入れ直す。外から `set_destroy()` されたものは、取り出したときに捨てる（遅延削除）
 
 ## 5. 将来: いつでも loop
 
@@ -144,7 +308,7 @@
 
 1. **開始の量子化**: 入力した瞬間か、次の拍頭か、次の半拍か。設定で選べるようにするか。既定は互換のため小節頭
 2. **ループ長**: 3 拍のフレーズを 4/4 で入力したとき、3 拍周期で回す（ポリメーター的）か、今のように 1 小節に丸めるか。丸めない場合、入力構文で区別するか。丸めないなら `cmd/txt2seq_phr.rs` の `whole_msr_tick` / `adjust_crnt_tick` にも手が入る
-3. **差し替えのタイミング**: 新しいフレーズを「今のループの終わり」で切り替えるか、「量子化点ですぐ」切り替える（追いかけ再生）か
+3. **差し替えのタイミング**: 新しいフレーズを「今のループの終わり」で切り替えるか、「量子化点ですぐ」切り替える（追いかけ再生）か → 今のフレーズと同じか長いフレーズは、入力した時点ですぐ追いかけ再生することにした（ステップ 5）。短いフレーズとループの原点の扱いは、ここに進むときに決める
 4. **composition との位相**: phrase だけ自由にして composition は小節頭のままにするか、composition も自由にするか。前者なら変更が小さい
 5. **variation（`@n`）と小節指定フレーズ（`PhraseAs::Measure`）**: ループが小節頭から外れたとき、切り替えを「その phrase の次のループ先頭」で起こすか「小節頭」で起こすか
 6. **auftakt**: 量子化と組み合わせたときの意味
@@ -161,7 +325,9 @@ tick 化の後なら、次の変更で任意の点から loop を始められる
 - 小節単位のまま残してよいもの: テンポ・拍子変更、fine、rit. の小節数、pedal、flow、（当面は）composition の始点
 ## 6. 参考: 現状と設計の詳細
 
-### 6.1 現状の時間の扱い
+### 6.1 移行前の時間の扱い
+
+ステップ 1 より前（2b1e76f）のコード。
 
 - `CrntMsrTick { msr, tick, tick_for_onemsr, imaginary_tick }`（`elapse/tickgen.rs`）が全 Elapse に渡る「現在」
 - `Elapse::next() -> (i32, i32, bool)` は (小節, 小節内 tick, floating)（`elapse/elapse_base.rs`）
@@ -191,17 +357,19 @@ tick 化の後なら、次の変更で任意の点から loop を始められる
 
 ### 6.2 MeterMap・「現在」・Elapse trait
 
+実装（`elapse/meter_map.rs`、`elapse/tickgen.rs`、`elapse/elapse_base.rs`）の要点。
+
 ```rust
 /// 再生開始（小節 0 の頭）からの通算 tick
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct AbsTick(i32);
 // 演算は必要なものだけ用意する（AbsTick + i32 → AbsTick、AbsTick - AbsTick → i32 など）
 
-/// 次に呼ばれる時点。derive(Ord) は書いた順に並ぶので、At(t) はどれも Never より前になる
+/// 次に呼ばれる時点。derive(Ord) は書いた順に並ぶので、At(t) はどれも Finished より前になる
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum NextTick {
     At(AbsTick),
-    Never,
+    Finished,
 }
 
 /// 拍子が変わった点の記録。拍子は小節頭でしか変わらないので、区間はきれいに分かれる
@@ -210,23 +378,31 @@ struct MeterSeg {
     start_msr: i32,       // そのときの小節番号
     meter: Meter,
     tick_for_onemsr: i32,
+    tick_for_beat: i32,
 }
-pub struct MeterMap { segs: Vec<MeterSeg> }   // start_tick の昇順。追記のみ（+ 拍子変更の予定）
+pub struct MeterMap { segs: Vec<MeterSeg> }   // start_tick の昇順。先頭は tick 0 / 小節 0
 
 impl MeterMap {
-    fn to_msr_tick(&self, t: AbsTick) -> (i32, i32);   // UI・小節単位の処理用
-    fn msr_top(&self, msr: i32) -> AbsTick;            // 小節頭の絶対 tick
-    fn next_msr_top(&self, t: AbsTick) -> AbsTick;     // t より後の最初の小節頭
-    fn next_beat_top(&self, t: AbsTick) -> AbsTick;
+    pub fn reset(&mut self, meter: Meter);                  // 一つの拍子に作り直す（未再生時）
+    pub fn reserve(&mut self, now: AbsTick, meter: Meter);  // now より後の最初の小節頭から meter
+    pub fn reserve_at_msr(&mut self, msr: i32, meter: Meter); // msr 小節目の頭から。それより後の予約は取り消す
+    pub fn to_msr_tick(&self, t: AbsTick) -> (i32, i32);    // UI・小節単位の処理用
+    pub fn msr_top(&self, msr: i32) -> AbsTick;             // 小節頭の絶対 tick
+    pub fn next_msr_top(&self, t: AbsTick) -> AbsTick;      // t より後の最初の小節頭
+    pub fn next_beat_top(&self, t: AbsTick) -> AbsTick;
+    pub fn meter_at(&self, t: AbsTick) -> Meter;
+    pub fn next_change_msr(&self, after_msr: i32) -> Option<i32>; // 次に拍子が変わる小節（rit. の延期に使う）
+    pub fn latest_meter(&self) -> Meter;                    // 予約を含めた最後の拍子
+    pub fn latest_tick_for_onemsr(&self) -> i32;            // 同じく 1 小節の tick 数（弱起の長さに使う）
 }
 
 pub struct CrntTick {
     pub tick: AbsTick,                   // 現在の絶対 tick（elastic 適用後）
-    pub imaginary_tick: Option<AbsTick>, // fermata 中に floating な Elapse だけが使う tick
-    // 以下は小節単位の処理のための派生値（MeterMap から出す）
+    // 以下は小節単位の処理のための値
     pub msr: i32,
     pub tick_in_msr: i32,
     pub tick_for_onemsr: i32,
+    pub imaginary_tick: Option<AbsTick>, // fermata 中に floating な Elapse だけが使う tick
 }
 
 // Elapse trait
@@ -237,26 +413,26 @@ fn process(&mut self, crnt_: &CrntTick, estk: &mut ElapseStack);
 
 - 拍子が変わっても絶対 tick は単調に増え続ける。換算は最後の区間を先に見れば済むので、コストは問題にならない
 - 未再生時の `MsgSet::CurrentMsr` は、現在の拍子で `msr * tick_for_onemsr` として MeterMap を作り直す
-- `Never` を返した Elapse は優先度つきキューに入れない。`Option<AbsTick>` は `None` が前に並ぶので、比較キーに使えない
+- `Finished` を返した Elapse は優先度つきキューに入れない。`Option<AbsTick>` は `None` が前に並ぶので、比較キーに使えない
 - `timing_condition` は `tick <= crnt.tick`（floating なら `imaginary_tick`）、`next_wait` は `next - crnt` がそのまま残り tick になる
-- `Loop::calc_serial_tick` / `gen_msr_tick` は `crnt.tick - origin` / `origin + t` になり、ほぼ不要になる
+- `PhraseLoop` は `Loop` trait を使わず、`origin: AbsTick` から `crnt.tick - origin` / `origin + t` で計算する。`Loop` trait（`calc_serial_tick` / `gen_msr_tick`、小節で数える）は PedalLoop だけが使っている
 
 ### 6.3 TickGen の変え方
 
 - `tick_from_meter_starts` を、絶対 tick の基準点 `base_tick` + 基準点からの経過（f64）にする。テンポ変更・rit. で基準点をリセットしても、絶対 tick は連続させる
 - 拍子変更は MeterMap に区間を追記するだけになり、tick の基準はリセット不要
 - elastic: 絶対 tick → 小節頭と小節内位置 → 小節内位置を変換 → 小節頭に足し戻す。swing は 1 拍が 480 tick（x/4）のときだけ効かせる（2.3）
-- rit.: `RitBase::init` の `total_tick` は「N 小節先の小節頭まで」なので、`meter_map.msr_top(crnt_msr + bar + 1) - start` で出せる
-- fermata: 止めた絶対 tick を保持し、`imaginary_tick = 止めた tick + 経過`
+- rit.: RitGen は前と同じく、rit. を始めた小節の頭からの積算 tick を出す。`base_tick` をその小節頭にして足す。rit. の間は拍子が変わらない（2.4）。rit. は、RitGen が終わりを返すか、rit. が終わる小節（`rit_end_msr`）に入ったところで終える
+- fermata: fermata は小節頭で始まり、`tick` をその小節頭で止める。`imaginary_tick = 小節頭 + 経過` で、次の小節頭の 1 tick 前で止める
 - `gen_tick()` の戻り値 `(new_msr, new_beat, beat_num)` は、前回と今回の絶対 tick の間に `next_msr_top` / `next_beat_top` があるかで判定する
 
 ### 6.4 のりしろ 480 tick とアウフタクト
 
-今の仕組み: Part ごとの `PhrLoopManager` が `PhraseLoop` の instance を A/B 交互に作る。`add_float_part` でフレーズの前後に 1 小節ずつ足し（アウフタクトありは後ろだけ）、次の instance を「今の instance の終了 1 小節前の小節頭」に作る。古い instance は、新しい instance の本体が始まる小節頭で `del_a_ev` / `del_b_ev` によって消される。
+移行前の仕組み: Part ごとの `PhrLoopManager` が `PhraseLoop` の instance を A/B 交互に作る。`add_float_part` でフレーズの前後に 1 小節ずつ足し（アウフタクトありは後ろだけ）、次の instance を「今の instance の終了 1 小節前の小節頭」に作る。古い instance は、新しい instance の本体が始まる小節頭で `del_a_ev` / `del_b_ev` によって消される。
 
-今の 1 小節ののりしろは 2 つの役割を兼ねている:
+移行前の 1 小節ののりしろは 2 つの役割を兼ねていた:
 
-| 役割 | 今の実装 | 必要な長さ |
+| 役割 | 移行前の実装 | 必要な長さ |
 |---|---|---|
 | ① 前にずれる音を置く場所 | イベントを 1 小節後ろにずらして前を空ける | 下の表の合計 |
 | ② 次のループで何を鳴らすかを決める時点 | 終了 1 小節前の小節頭の `PhrLoopManager::msrtop`（新フレーズ、variation、`PhraseAs::Measure`、削除、key 変更） | 小節である必要はない |

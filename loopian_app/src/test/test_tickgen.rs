@@ -652,3 +652,26 @@ fn stop_clears_chained_rit() {
         p.msrtop_log
     );
 }
+
+#[test]
+fn swing_keeps_tick_monotonic_at_msr_top() {
+    // depth が小さい（rate が 1.5 未満）と、swing は小節頭の直後で小節内 tick を −1 にしていた。
+    // 小節の中に収めるので、小節内 tick は 0 以上で、絶対 tick は戻らない（tick_elapse261127.md 4.1）
+    for depth in [1, 3, 5] {
+        let t0 = Instant::now();
+        let mut p = Pair::new();
+        p.apply(Op::Start(120), t0);
+        p.apply(Op::EndCompare, t0);
+        p.apply(Op::Swing(depth), t0);
+        let mut last = p.new.get_crnt_tick().tick;
+        // 1 tick より細かい間隔で、小節頭の直後を必ず通る
+        for us in (50..10_000_000).step_by(50) {
+            let name = format!("swing depth={depth} t={us}us");
+            p.tick(t0 + Duration::from_micros(us), &name);
+            let crnt = p.new.get_crnt_tick().tick;
+            assert!(crnt >= last, "abs tick goes back: {name}");
+            last = crnt;
+        }
+        assert!(p.msrtop_count >= 4);
+    }
+}
