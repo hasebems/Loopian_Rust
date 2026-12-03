@@ -52,6 +52,9 @@ pub fn cmd_error_to_text(error: &CmdError) -> String {
         CmdError::Phrase(PhraseCmdError::PendingMismatch) => {
             "Unfinished phrase input! Close it with a plain [...] first.".to_string()
         }
+        CmdError::Phrase(PhraseCmdError::InvalidAuftakt) => {
+            "Auftakt beat is out of the measure!".to_string()
+        }
         CmdError::Phrase(_) => "what?".to_string(),
         CmdError::Composition(_) => "what?".to_string(),
     }
@@ -604,6 +607,9 @@ impl LoopianCmd {
                 Ok("Set Phrase!".to_string())
             }
             PendingResult::Resolved(PhraseDest::CommonVariation(n), combined) => {
+                self.dtstk
+                    .check_auftakt(&combined)
+                    .map_err(CmdError::Phrase)?;
                 self.dtstk.set_common_variation(n, combined);
                 // @n=[...] が変更されたので、既に {X@n} でこの Variation を
                 // 参照済みのパートがあれば、そのパートへ再送する。

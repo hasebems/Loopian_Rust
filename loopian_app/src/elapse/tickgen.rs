@@ -262,7 +262,9 @@ impl TickGen {
             // そのままだと絶対 tick が前の小節に戻るので、0 以上にも収める
             let top = self.meter_map.msr_top(self.crnt_msr);
             let len = self.meter_map.msr_top(self.crnt_msr + 1) - top;
-            self.crnt_tick_inmsr = self.covert_to_elastic_tick(raw_tick_inmsr).clamp(0, len - 1);
+            self.crnt_tick_inmsr = self
+                .covert_to_elastic_tick(raw_tick_inmsr)
+                .clamp(0, len - 1);
             self.crnt_tick = top + self.crnt_tick_inmsr;
             if self.rit_pending && self.is_over(self.start_mt) {
                 self.start_rit(self.crnt_time);

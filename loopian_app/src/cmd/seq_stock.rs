@@ -17,6 +17,8 @@ use crate::common::txt_common::*;
 pub enum PhraseCmdError {
     InvalidPart,
     InvalidPhrase,
+    /// 弱起 `An:` の n が、1 小節の中に収まらない
+    InvalidAuftakt,
     /// 保留中の []+ バッファと異なる、明示的な宛先(Part./@n=/@msr()=)を
     /// 伴う「閉じ」入力が来た場合のエラー。保留中バッファは破棄しない。
     PendingMismatch,
@@ -261,16 +263,16 @@ impl SeqDataStock {
                 PhraseAs::Measure(_m) => MAX_VARIATION,
             };
             let ptnum = ptnum(part);
-            if self.pdt[ptnum][num].set_raw_vec(normalized_vec, Some(&self.cluster_memory)) {
-                self.pdt[ptnum][num].set_recombined(
-                    Some(self.input_mode),
-                    self.tick_for_onemsr,
-                    self.tick_for_beat,
-                    Some(false),
-                );
-                return Ok(());
-            }
-            return Err(PhraseCmdError::InvalidPhrase);
+            // 弱起が今の拍子の 1 小節に収まらなければ、入力を受け付けず、前のフレーズを残す
+            self.check_auftakt(&normalized_vec)?;
+            self.pdt[ptnum][num].set_raw_vec(normalized_vec, Some(&self.cluster_memory));
+            self.pdt[ptnum][num].set_recombined(
+                Some(self.input_mode),
+                self.tick_for_onemsr,
+                self.tick_for_beat,
+                Some(false),
+            );
+            return Ok(());
         } else if (DAMPER_PART..=SHIFT_PART).contains(&part) {
             // Damper/Sostenuto/Shift part の場合
             if self.pdldt[part - MAX_ALL_KBD_PART].set_raw(normalized_vec.join("."), None) {
@@ -285,6 +287,15 @@ impl SeqDataStock {
             return Err(PhraseCmdError::InvalidPhrase);
         }
         Err(PhraseCmdError::InvalidPart)
+    }
+    /// 弱起 `An:` が今の拍子の 1 小節の中に収まるかを確かめる（入力を格納する前に使う）
+    pub fn check_auftakt(&self, input_text: &[String]) -> Result<(), PhraseCmdError> {
+        let cmpl = complement_phrase(input_text.to_vec(), &self.cluster_memory);
+        if cmpl.auftakt_fits(self.tick_for_onemsr) {
+            Ok(())
+        } else {
+            Err(PhraseCmdError::InvalidAuftakt)
+        }
     }
     /// `@n=[...]` で確定した生テキストを、part 非依存の共有ストアへ格納する。
     /// この時点では、どのパートの pdt にも complement/recombine は行わず、
@@ -537,6 +548,10 @@ pub struct PhraseDataStock {
     base_note: i32,
     raw: Vec<String>,
     cmpl: Option<Box<PhraseComplemented>>,
+    /// 弱起のある入力を、弱起なしとして補完したもの。拍子が変わって弱起が 1 小節に
+    /// 収まらなくなったときに、cmpl の代わりに使う
+    cmpl_no_auftakt: Option<Box<PhraseComplemented>>,
+    auftakt: i16, // elapse に送る弱起の拍（0: なし）
     phr: Vec<PhrEvt>,
     ana: Vec<AnaEvt>,
     do_loop: bool,
@@ -549,6 +564,8 @@ impl PhraseDataStock {
             base_note,
             raw: Vec::new(),
             cmpl: None,
+            cmpl_no_auftakt: None,
+            auftakt: 0,
             phr: Vec::new(),
             ana: Vec::new(),
             do_loop: true,
@@ -560,11 +577,23 @@ impl PhraseDataStock {
         self.send_enable = true;
         self.raw = input_text.clone();
 
-        self.cmpl = Some(complement_phrase(input_text, cluster_word.unwrap_or("")));
+        let cw = cluster_word.unwrap_or("");
+        let cmpl = complement_phrase(input_text.clone(), cw);
+        self.cmpl_no_auftakt =
+            cmpl.note_attribute[0].map(|_| complement_phrase_ignoring_auftakt(input_text, cw));
+        self.cmpl = Some(cmpl);
         if cfg!(feature = "verbose") {
             self.debug_print();
         }
         true
+    }
+    /// この拍子で使う補完結果。弱起が 1 小節に収まらなければ、弱起なしのもの
+    fn cmpl_for(&self, tick_for_onemsr: i32) -> &PhraseComplemented {
+        let cmpl = self.cmpl.as_ref().unwrap();
+        match &self.cmpl_no_auftakt {
+            Some(plain) if !cmpl.auftakt_fits(tick_for_onemsr) => plain,
+            _ => cmpl,
+        }
     }
     pub fn _get_cmpl_nt(&self) -> Vec<String> {
         // for test
@@ -639,8 +668,10 @@ impl DataStock for PhraseDataStock {
         }
 
         // 3.recombined data
+        let cmpl = self.cmpl_for(tick_for_onemsr);
+        let auftakt = cmpl.note_attribute[0].unwrap_or(0);
         let (whole_tick, do_loop, rcmb) = recombine_to_internal_format(
-            self.cmpl.as_ref().unwrap(),
+            cmpl,
             input_mode.unwrap_or(InputMode::Closer),
             self.base_note,
             tick_for_onemsr,
@@ -655,6 +686,7 @@ impl DataStock for PhraseDataStock {
         self.phr = rcmb;
         self.do_loop = do_loop;
         self.whole_tick = whole_tick;
+        self.auftakt = auftakt;
 
         // 4.analysed data
         self.ana = analyse_data(&self.phr, &self.cmpl.as_ref().unwrap().music_exp);
@@ -681,11 +713,7 @@ impl DataStock for PhraseDataStock {
                     Some(v) => v,
                     None => PhraseAs::Normal,
                 },
-                auftakt: self
-                    .cmpl
-                    .as_ref()
-                    .and_then(|c| c.note_attribute[0])
-                    .unwrap_or(0),
+                auftakt: self.auftakt,
             },
         )
     }

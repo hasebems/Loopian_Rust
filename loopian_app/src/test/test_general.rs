@@ -463,3 +463,147 @@ fn flow_composition_shortcut() {
     }
     assert!(found);
 }
+
+/// 拍子を決めてからフレーズを入れ、応答と、elapse に送られたフレーズの auftakt を返す
+fn input_auftakt_phrase(meter: &str, phrase: &str) -> (String, Option<i16>) {
+    use crate::common::lpnlib::ElpsMsg::*;
+    let (txmsg, rxmsg) = std::sync::mpsc::channel();
+    let mut cmd = crate::cmd::cmdparse::LoopianCmd::new(txmsg);
+    cmd.put_and_get_responce(&format!("set.meter({meter})"));
+    while rxmsg.try_recv().is_ok() {}
+    let res = cmd.put_and_get_responce(phrase).unwrap().0;
+    let mut auftakt = None;
+    while let Ok(msg) = rxmsg.try_recv() {
+        if let Phr(_, dt) = msg {
+            auftakt = Some(dt.auftakt);
+        }
+    }
+    (res, auftakt)
+}
+
+#[test]
+fn auftakt_within_measure() {
+    // 弱起の開始 (n − 1) × 480 が 1 小節の中にある An: だけを受け付ける（tick_elapse261127.md 4.2）
+    let ok = |m, p, a| {
+        assert_eq!(
+            input_auftakt_phrase(m, p),
+            ("Set Phrase!".to_string(), Some(a)),
+            "{m} {p}"
+        )
+    };
+    let ng = |m, p| {
+        assert_eq!(
+            input_auftakt_phrase(m, p),
+            ("Auftakt beat is out of the measure!".to_string(), None),
+            "{m} {p}"
+        )
+    };
+    ok("4/4", "[A2:d,r,m]", 2);
+    ok("4/4", "[A3:d,r,m]", 3);
+    ok("4/4", "[A4:d,r,m]", 4);
+    ng("4/4", "[A5:d,r,m]");
+    ok("3/4", "[A3:d,r,m]", 3);
+    ng("3/4", "[A4:d,r,m]");
+    ok("3/8", "[A2:d,r,m]", 2);
+    ng("3/8", "[A3:d,r,m]");
+    ok("6/8", "[A3:d,r,m]", 3);
+    ng("6/8", "[A4:d,r,m]");
+    // A0, A1 は弱起ではないので、属性を付けずに送る
+    ok("4/4", "[A1:d,r,m]", 0);
+    ok("4/4", "[A0:d,r,m]", 0);
+}
+
+#[test]
+fn auftakt_a1_is_same_as_plain() {
+    use crate::common::lpnlib::ElpsMsg::*;
+    let evts = |phrase: &str| {
+        let (txmsg, rxmsg) = std::sync::mpsc::channel();
+        let mut cmd = crate::cmd::cmdparse::LoopianCmd::new(txmsg);
+        cmd.put_and_get_responce(phrase);
+        let mut ret = None;
+        while let Ok(msg) = rxmsg.try_recv() {
+            if let Phr(_, dt) = msg {
+                ret = Some((dt.whole_tick, dt.auftakt, dt.evts));
+            }
+        }
+        ret.unwrap()
+    };
+    assert_eq!(evts("[A1:d,r,m]"), evts("[d,r,m]"));
+    assert_eq!(evts("[A0:d,r,m]"), evts("[d,r,m]"));
+}
+
+#[test]
+fn rejected_auftakt_keeps_previous_phrase() {
+    use crate::common::lpnlib::ElpsMsg::*;
+    let (txmsg, rxmsg) = std::sync::mpsc::channel();
+    let mut cmd = crate::cmd::cmdparse::LoopianCmd::new(txmsg);
+    cmd.put_and_get_responce("[d,r,m]");
+    while rxmsg.try_recv().is_ok() {}
+    assert_eq!(
+        cmd.put_and_get_responce("[A5:d]").unwrap().0,
+        "Auftakt beat is out of the measure!".to_string()
+    );
+    // 何も送らない
+    assert!(rxmsg.try_recv().is_err());
+    // 拍子を変えると全フレーズが送り直される。前のフレーズが残っている
+    cmd.put_and_get_responce("set.meter(3/4)");
+    let mut found = false;
+    while let Ok(msg) = rxmsg.try_recv() {
+        if let Phr(_, dt) = msg
+            && dt.vari == crate::common::lpnlib::PhraseAs::Normal
+        {
+            found = true;
+            assert_eq!(dt.evts.len(), 3);
+        }
+    }
+    assert!(found);
+
+    // @n= も同じ
+    assert_eq!(
+        cmd.put_and_get_responce("@1=[A5:d]").unwrap().0,
+        "Auftakt beat is out of the measure!".to_string()
+    );
+}
+
+#[test]
+fn auftakt_out_of_measure_after_meter_change() {
+    // 拍子を変えて弱起が 1 小節に収まらなくなったら、弱起なしとして送り直す。
+    // 拍子を戻すと、また弱起として送る
+    use crate::common::lpnlib::{ElpsMsg::*, *};
+    let (txmsg, rxmsg) = std::sync::mpsc::channel();
+    let mut cmd = crate::cmd::cmdparse::LoopianCmd::new(txmsg);
+    let mut sent = |cmd: &mut crate::cmd::cmdparse::LoopianCmd, input: &str| {
+        cmd.put_and_get_responce(input);
+        let mut ret = None;
+        while let Ok(msg) = rxmsg.try_recv() {
+            if let Phr(_, dt) = msg
+                && dt.vari == PhraseAs::Normal
+            {
+                ret = Some((dt.whole_tick, dt.auftakt, dt.evts));
+            }
+        }
+        ret.unwrap()
+    };
+    let plain_34 = {
+        let (txmsg, rxmsg) = std::sync::mpsc::channel();
+        let mut c = crate::cmd::cmdparse::LoopianCmd::new(txmsg);
+        c.put_and_get_responce("set.meter(3/4)");
+        c.put_and_get_responce("[d,r,m]");
+        let mut ret = None;
+        while let Ok(msg) = rxmsg.try_recv() {
+            if let Phr(_, dt) = msg {
+                ret = Some((dt.whole_tick, dt.auftakt, dt.evts));
+            }
+        }
+        ret.unwrap()
+    };
+
+    let a4_44 = sent(&mut cmd, "[A4:d,r,m]");
+    assert_eq!(a4_44.1, 4);
+    // 3/4 では A4 は収まらない → `[d,r,m]` と同じものを送る
+    assert_eq!(sent(&mut cmd, "set.meter(3/4)"), plain_34);
+    // 4/4 に戻すと、元の弱起
+    assert_eq!(sent(&mut cmd, "set.meter(4/4)"), a4_44);
+    // 収まる拍子では弱起のまま
+    assert_eq!(sent(&mut cmd, "set.meter(5/4)").1, 4);
+}
