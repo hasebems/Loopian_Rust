@@ -16,7 +16,7 @@ cargo build --features verbose   # MIDI 受信などの詳細ログ
 ```
 
 - `--features raspi` は Raspberry Pi 用（rppal を使う）。rppal は Linux 専用なので、macOS ではビルドもチェックもできない
-- `cargo test` は 14件中 `test::test_general::pedal` の1件が以前から失敗している（期待値 dur 440 に対し実際は 480）。それ以外が通れば悪化なし
+- `cargo test` は全件通る
 - 起動には `settings.toml` が必要。カレントディレクトリになければ、実行ファイルのディレクトリを探す（`file/settings.rs`）。例は `settings_example.toml`
 
 ## 構成
