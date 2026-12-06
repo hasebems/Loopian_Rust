@@ -1,3 +1,4 @@
+#![cfg(test)]
 #[test]
 fn general1() {
     let (txmsg, _rxmsg) = std::sync::mpsc::channel();

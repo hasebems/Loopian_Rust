@@ -112,11 +112,12 @@ pub struct PedalLoop {
     priority: u32,
     during_play: bool,
     start_flag: bool,
-    restart: bool, // start で呼ばれ、次の process で first_msr_num を置き直す
+    restart: bool, // start で呼ばれ、次の process で origin を置き直す
 
     // Pedal Message を受けた場合
     damper_msg: Vec<PedalEvt>,
-    tick_for_onebeat: i32,
+    tick_for_onemsr: i32, // ループを始めたときの拍子。ループの中の位置はこれで数える
+    tick_for_onebeat: i32, // 同上
     play_counter: usize,
     next_tick_in_phrase: i32,
     flt: FloatingTick, //  FloatingTick を保持する
@@ -124,9 +125,8 @@ pub struct PedalLoop {
     // for super's member
     whole_tick: i32,
     destroy: bool,
-    first_msr_num: i32,
-    evt_msr: i32,   //   次のイベントの小節番号
-    next: NextTick, //   次に呼ばれる時点
+    origin: AbsTick, //   フレーズの tick 0 の絶対 tick（ループを始めた小節の頭）
+    next: NextTick,  //   次に呼ばれる時点
 }
 impl PedalLoop {
     pub fn new(sid: u32, pid: u32, msg: &PhrData) -> Self {
@@ -152,14 +152,14 @@ impl PedalLoop {
             start_flag: false,
             restart: false,
             damper_msg,
+            tick_for_onemsr: 0,
             tick_for_onebeat: 0,
             play_counter: 0,
             next_tick_in_phrase: 0,
             flt: FloatingTick::new(false),
             whole_tick: msg.whole_tick as i32,
             destroy: false,
-            first_msr_num: 0,
-            evt_msr: 0,
+            origin: AbsTick::new(0),
             next: NextTick::At(AbsTick::new(0)),
         }
     }
@@ -168,29 +168,29 @@ impl PedalLoop {
             return;
         }
 
-        // crnt_ を記譜上の小節数に変換し、その後 elapsed_tick を計算する
+        // crnt_ を記譜上の時点に変換し、その後 elapsed_tick を計算する
         let ntcrnt_ = self.flt.convert_to_notational(crnt_);
 
-        let elapsed_tick = self.calc_serial_tick(&ntcrnt_);
+        let elapsed_tick = ntcrnt_.tick - self.origin;
         if elapsed_tick > self.whole_tick {
             self.next = NextTick::Finished;
             self.destroy = true;
         } else if elapsed_tick >= self.next_tick_in_phrase {
-            let next_tick = self.generate_damper_event(crnt_, estk);
+            let next_tick = self.generate_damper_event(estk);
             self.next_tick_in_phrase = next_tick;
             if next_tick == END_OF_DATA {
                 self.next = NextTick::Finished;
                 self.destroy = true;
             } else {
-                let (msr, tick) = self.gen_msr_tick(&ntcrnt_, self.next_tick_in_phrase);
+                let tick = self.origin + self.next_tick_in_phrase;
+                let (msr, tick_in_msr) = estk.tg().meter_map().to_msr_tick(tick);
                 let mt = CrntTick {
-                    tick: estk.tg().meter_map().msr_top(msr) + tick,
+                    tick,
                     msr,
-                    tick_in_msr: tick,
+                    tick_in_msr,
                     tick_for_onemsr: ntcrnt_.tick_for_onemsr,
                     ..Default::default()
                 };
-                self.evt_msr = msr;
                 // FloatingTick を使って、次に呼ばれる実際の時点を計算する
                 // FloatingTick の変換結果が None の場合は、記譜上の時点をそのまま使用
                 let real = self.flt.convert_to_real(&mt).unwrap_or(mt.tick);
@@ -198,10 +198,10 @@ impl PedalLoop {
             }
         }
     }
-    fn generate_damper_event(&mut self, crnt_: &CrntTick, estk: &mut ElapseStack) -> i32 {
+    fn generate_damper_event(&mut self, estk: &mut ElapseStack) -> i32 {
         let evt = &self.damper_msg[self.play_counter];
         let val = Self::convert_pos_to_value(evt.position);
-        let at = estk.tg().meter_map().msr_top(self.evt_msr) + self.real_tick(evt) as i32;
+        let at = self.origin + self.evt_pos(evt) + self.offset_in_beat(evt);
         let dmpr: Rc<RefCell<dyn Elapse>> = Damper::new(
             self.play_counter as u32, //  msr&read pointer
             self.id.sid,              //  pedal_loop.sid -> damper.pid
@@ -213,16 +213,21 @@ impl PedalLoop {
         self.play_counter += 1;
         if self.play_counter < self.damper_msg.len() {
             let evt = &self.damper_msg[self.play_counter];
-            evt.msr as i32 * crnt_.tick_for_onemsr + evt.beat as i32 * self.tick_for_onebeat
+            self.evt_pos(evt)
         } else {
             END_OF_DATA
         }
     }
-    fn real_tick(&self, evt: &PedalEvt) -> i16 {
+    /// イベントの拍の頭の、フレーズ内の tick
+    fn evt_pos(&self, evt: &PedalEvt) -> i32 {
+        evt.msr as i32 * self.tick_for_onemsr + evt.beat as i32 * self.tick_for_onebeat
+    }
+    /// 拍の頭から、実際にペダルを動かす時点まで（拍の頭の少し後、または拍の終わりの少し前）
+    fn offset_in_beat(&self, evt: &PedalEvt) -> i32 {
         if evt.front {
-            evt.beat * self.tick_for_onebeat as i16 + 30
+            30
         } else {
-            evt.beat * self.tick_for_onebeat as i16 + (self.tick_for_onebeat as i16 - 30)
+            self.tick_for_onebeat - 30
         }
     }
     /// Pedal Part に PhrData メッセージを受信する
@@ -300,13 +305,12 @@ impl Elapse for PedalLoop {
     fn process(&mut self, crnt_: &CrntTick, estk: &mut ElapseStack) {
         // Damper PhrData メッセージがある場合の処理
         if self.play_counter == 0 {
-            self.tick_for_onebeat = estk.tg().get_beat_tick().1;
-            self.first_msr_num = crnt_.msr;
+            (self.tick_for_onemsr, self.tick_for_onebeat) = estk.tg().get_beat_tick();
+            self.origin = estk.tg().meter_map().msr_top(crnt_.msr);
         }
         if self.restart {
             // start された小節から数え直す（start は小節頭で呼ばれ、最初の process はその小節）
-            self.first_msr_num = crnt_.msr;
-            self.evt_msr = crnt_.msr;
+            self.origin = estk.tg().meter_map().msr_top(crnt_.msr);
             self.restart = false;
         }
         self.play_damper_msg(crnt_, estk);
@@ -315,11 +319,6 @@ impl Elapse for PedalLoop {
     fn destroy_me(&self) -> bool {
         // 自クラスが役割を終えた時に True を返す
         self.destroy
-    }
-}
-impl Loop for PedalLoop {
-    fn first_msr_num(&self) -> i32 {
-        self.first_msr_num
     }
 }
 
