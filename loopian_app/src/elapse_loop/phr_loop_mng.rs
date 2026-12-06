@@ -140,11 +140,6 @@ impl PhrLoopWrapper {
 //*******************************************************************
 //          Phrase Loop Manager Struct
 //*******************************************************************
-#[derive(PartialEq, Copy, Clone)]
-enum NewPhraseEvent {
-    WithChasing,    // 追いかけ再生を行う新しい Phrase の生成
-    WithoutChasing, // 追いかけ再生を行わない新しい Phrase の生成
-}
 pub struct PhrLoopManager {
     loop_id: u32,             // loop sid
     phr_stock: Vec<PhrStock>, // 0: Normal
@@ -155,7 +150,7 @@ pub struct PhrLoopManager {
     a_is_gened_last: bool, // true: instance_a, false: instance_b
     begin_phr_ev: bool,
     reserved_start: Option<(AbsTick, PhraseAs)>, // 小節指定・Variation の開始の予約（本体の開始, 使う Phrase）
-    new_phrase: Option<NewPhraseEvent>,          // 新しい Phrase の生成イベント
+    new_phrase: bool,                            // 新しい Phrase に、次のループから切り替える
     del_at: Option<AbsTick>,                     // この時点で両方の instance を削除する
     turnnote: i16,
     keynote_stock: Option<u8>, // 0-11
@@ -175,7 +170,7 @@ impl PhrLoopManager {
             a_is_gened_last: false,
             begin_phr_ev: false,
             reserved_start: None,
-            new_phrase: None,
+            new_phrase: false,
             del_at: None,
             turnnote: DEFAULT_TURNNOTE,
             keynote_stock: None, // 0-11
@@ -216,10 +211,6 @@ impl PhrLoopManager {
                 self.phr_idx = 0;
                 self.gen_instance(body_next, estk, pbp);
             }
-        } else if !reserved_next && self.new_phrase == Some(NewPhraseEvent::WithChasing) {
-            // 追いかけ再生フラグが立っているとき
-            self.new_phrase = None;
-            self.chasing_play(crnt_, estk, pbp);
         }
 
         // key が変更されている場合
@@ -253,8 +244,9 @@ impl PhrLoopManager {
                     // Variation の終わり
                     self.phr_idx = 0; // 0: Normal
                     self.gen_instance(body, estk, pbp);
-                } else if self.new_phrase.take().is_some() {
+                } else if self.new_phrase {
                     // new_phrase の場合
+                    self.new_phrase = false;
                     self.gen_instance(body, estk, pbp);
                 } else if do_loop {
                     // Loop 指定の場合
@@ -281,7 +273,7 @@ impl PhrLoopManager {
         self.del_a();
         self.del_b();
         self.reserved_start = None;
-        self.new_phrase = None;
+        self.new_phrase = false;
         self.del_at = None;
         if self.phr_stock[0].phr.whole_tick != 0 {
             self.begin_phr_ev = true;
@@ -289,7 +281,7 @@ impl PhrLoopManager {
     }
     pub fn sync(&mut self, crnt_: &CrntTick, estk_: &mut ElapseStack, pbp: PartBasicPrm) {
         self.phr_idx = 0; // 0: Normal
-        self.new_phrase = None;
+        self.new_phrase = false;
         let body = estk_.tg().meter_map().next_msr_top(crnt_.tick);
         self.gen_instance(body, estk_, pbp);
     }
@@ -338,7 +330,7 @@ impl PhrLoopManager {
         self.phr_stock = vec![PhrStock::empty()];
         self.phr_idx = 0;
         self.reserved_start = None;
-        self.new_phrase = None;
+        self.new_phrase = false;
         self.del_at = None;
         self.a_is_gened_last = true; // instance_a を使用
         self.begin_phr_ev = false;
@@ -576,14 +568,18 @@ impl PhrLoopManager {
                     None => Some(next_top),
                     // 本体の開始前（のりしろ）: 作り直す
                     Some(w) if now < w.body_start => Some(w.body_start),
-                    // 本体の途中: 次のループの判断の時点、あるいは次の小節頭で切り替える
+                    // 本体の途中で、新しい Phrase の周期が同じか長い: 今すぐ追いかけ再生する
+                    Some(w)
+                        if !w.decided
+                            && now < w.body_end
+                            && w.body_end - w.body_start <= new_period =>
+                    {
+                        self.chasing_play(now, estk_, pbp);
+                        None
+                    }
+                    // 本体の途中で、新しい Phrase の方が短い: 次のループから切り替える
                     Some(w) if !w.decided => {
-                        if w.body_end - w.body_start <= new_period {
-                            // 新しい Phrase の方が長い場合
-                            self.new_phrase = Some(NewPhraseEvent::WithChasing);
-                        } else {
-                            self.new_phrase = Some(NewPhraseEvent::WithoutChasing);
-                        }
+                        self.new_phrase = true;
                         None
                     }
                     // 次のループを作らないと決めたあと: 今の本体の終わりか、次の小節頭から始める
@@ -632,20 +628,18 @@ impl PhrLoopManager {
     fn exists_same_vari(&self, vari: &PhraseAs) -> Option<usize> {
         self.phr_stock.iter().position(|st| st.phr.vari == *vari)
     }
-    /// 新しい Phrase を、今のループの本体の開始にそろえて途中から鳴らす（追いかけ再生）
-    fn chasing_play(&mut self, crnt_: &CrntTick, estk: &mut ElapseStack, pbp: PartBasicPrm) {
+    /// 新しい Phrase を、今のループの本体の開始にそろえて、now の直後から鳴らす（追いかけ再生）。
+    /// now は直前に処理した時点で、そこまでのイベントは今の instance が出している。
+    /// 今の instance は置き換えで消え、すでに鳴っている音はそのまま鳴る
+    fn chasing_play(&mut self, now: AbsTick, estk: &mut ElapseStack, pbp: PartBasicPrm) {
         let Some(w) = self.crnt_phr() else {
             return;
         };
         let (body_start, body_end) = (w.body_start, w.body_end);
         self.gen_instance(body_start, estk, pbp);
-        if crnt_.tick < body_start {
-            // 次のループの instance がすでにある: 新しい Phrase で作り直しただけ
-            return;
-        }
-        let in_last_msr = estk.tg().meter_map().next_msr_top(crnt_.tick) >= body_end;
+        let in_last_msr = estk.tg().meter_map().next_msr_top(now) >= body_end;
         if let Some(nw) = self.last_gen_mut() {
-            nw.phrase.borrow_mut().set_forward(crnt_.tick - nw.origin);
+            nw.phrase.borrow_mut().set_forward(now - nw.origin + 1);
             if in_last_msr && nw.body_end > body_end {
                 // 今のループの最後の小節で追いかけたときは、今のループの終わりで新しい Phrase の頭に戻る
                 nw.body_end = body_end;
