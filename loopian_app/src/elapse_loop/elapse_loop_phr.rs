@@ -441,12 +441,13 @@ impl PhraseLoop {
         }
         TrnsType::Com
     }
-    /// パターンのイベントの (小節番号, その小節の頭) を出し、ev.tick を小節内の tick にする。
-    /// pattern は１小節内で完結
-    fn ptn_msr(&self, ev_tick: &mut i16, mm: &MeterMap) -> (i32, AbsTick) {
+    /// パターンのイベントの (小節番号, その小節の頭, その小節の長さ) を出し、ev.tick を小節内の tick にする。
+    /// pattern は１小節内で完結する（小節の残りがパターンの長さより短ければ、小節の終わりで打ち切る）
+    fn ptn_msr(&self, ev_tick: &mut i16, mm: &MeterMap) -> (i32, AbsTick, i32) {
         let (msr, tick_in_msr) = mm.to_msr_tick(self.origin + *ev_tick as i32);
         *ev_tick = tick_in_msr as i16;
-        (msr, mm.msr_top(msr))
+        let top = mm.msr_top(msr);
+        (msr, top, mm.msr_top(msr + 1) - top)
     }
     fn set_broken(&mut self, crnt_: &CrntTick, mut ev: BrkPatternEvt, estk: &mut ElapseStack) {
         let tk = self.ptn_msr(&mut ev.tick, estk.tg().meter_map());
@@ -469,7 +470,7 @@ impl PhraseLoop {
             self.id.pid,      //  part
             self.keynote,
             self.inst_part,
-            (tk.0, tk.1, *self.flt.just_crnt()),
+            (tk, *self.flt.just_crnt()),
             (ev, &self.analys, self.artic_rate, self.phrase_amp),
         );
         estk.add_elapse(Rc::clone(&ptn));

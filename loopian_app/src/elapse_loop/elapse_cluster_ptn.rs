@@ -23,7 +23,6 @@ pub struct ClusterPattern {
     id: ElapseId,
     priority: u32,
 
-    ptn_tick: i32,
     ptn_min_nt: i16,
     ptn_amp: Amp,
     ptn_each_dur: i32,
@@ -41,11 +40,11 @@ pub struct ClusterPattern {
     flt: FloatingTick,       //   FloatingTick を保持する
     notational_msr: i32,     //   記譜上の小節番号
     notational_top: AbsTick, //   記譜上の小節の頭
-    notational_tick: i32,    //   記譜上の Tick 数
-    tick_for_onemsr: i32,    //   1小節あたりの Tick 数
+    notational_tick: i32,    //   次に和音を鳴らす、記譜上の小節内の Tick 数
+    end_tick: i32, //   パターンの終わりの小節内の Tick 数（パターンの終わりと小節の終わりの早いほう）
+    tick_for_onemsr: i32, //   パターンを鳴らす小節の長さ
 
     // for super's member
-    whole_tick: i32,
     destroy: bool,
     _first_msr_num: i32,
     next: NextTick, //   次に呼ばれる時点
@@ -59,7 +58,7 @@ impl ClusterPattern {
         part: u32, // loop pid
         keynote: u8,
         inst_part: InstPart,
-        (nt_msr, nt_top, real): (i32, AbsTick, CrntTick), // (notational_msr, その小節の頭, 現実の現在)
+        ((nt_msr, nt_top, msr_len), real): ((i32, AbsTick, i32), CrntTick), // ((notational_msr, その小節の頭, その小節の長さ), 現実の現在)
         (ptn, ana, artic_rate, phrase_amp): (ClsPatternEvt, &[AnaEvt], i32, i16),
         //        ptn: ClsPatternEvt,
         //        ana: &[AnaEvt],
@@ -73,13 +72,15 @@ impl ClusterPattern {
         //   FloatingTick を生成する
         let floating = ptn.arpeggio > 0;
         let mut flt = FloatingTick::new(floating);
-        let tick_for_onemsr = real.tick_for_onemsr;
+        let tick_for_onemsr = msr_len;
+        // 今（現実）を、記譜上のパターンの頭にあてる
+        let ptn_tick = ptn.tick as i32;
         flt.set_crnt(
             &real,
             &CrntTick {
-                tick: nt_top,
+                tick: nt_top + ptn_tick,
                 msr: nt_msr,
-                tick_in_msr: 0,
+                tick_in_msr: ptn_tick,
                 tick_for_onemsr,
                 ..Default::default()
             },
@@ -95,7 +96,6 @@ impl ClusterPattern {
                 elps_type: ElapseType::TpClusterPattern,
             },
             priority: PRI_DYNPTN,
-            ptn_tick: ptn.tick as i32,
             ptn_min_nt: ptn.lowest,
             ptn_amp: ptn.amp,
             ptn_each_dur: if ptn.each_dur == ENOUGH {
@@ -116,11 +116,11 @@ impl ClusterPattern {
             flt,
             notational_msr: nt_msr,
             notational_top: nt_top,
-            notational_tick: 0,
+            notational_tick: ptn_tick,
+            end_tick: (ptn_tick + ptn.dur as i32).min(msr_len),
             tick_for_onemsr,
 
             // for super's member
-            whole_tick: ptn.dur as i32,
             destroy: false,
             _first_msr_num: nt_msr,
             next: NextTick::At(real.tick),
@@ -269,10 +269,10 @@ impl ClusterPattern {
         );
         estk.add_elapse(Rc::clone(&nt));
     }
-    fn recalc_next_tick(&mut self, crnt_: &CrntTick) -> i32 {
-        // 次の Tick を計算する
+    fn recalc_next_tick(&mut self, _crnt_: &CrntTick) -> i32 {
+        // 次の Tick を計算する。パターンの終わりか小節の終わりで打ち切る
         let next_tick = self.notational_tick + self.ptn_each_dur;
-        if next_tick >= crnt_.tick_for_onemsr || next_tick >= self.whole_tick {
+        if next_tick >= self.end_tick {
             END_OF_DATA
         } else {
             next_tick
@@ -322,9 +322,7 @@ impl Elapse for ClusterPattern {
         // crnt_ を記譜上の小節数に変換し、その後 elapsed_tick を計算する
         let ntcrnt_ = self.flt.convert_to_notational(crnt_);
 
-        if ntcrnt_.msr > self.notational_msr
-            || ntcrnt_.tick_in_msr >= self.whole_tick + self.ptn_tick
-        {
+        if ntcrnt_.msr > self.notational_msr || ntcrnt_.tick_in_msr >= self.end_tick {
             self.next = NextTick::Finished;
             self.destroy = true;
         } else if ntcrnt_.tick_in_msr >= self.notational_tick {

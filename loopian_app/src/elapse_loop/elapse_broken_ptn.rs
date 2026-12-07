@@ -24,7 +24,6 @@ pub struct BrokenPattern {
     id: ElapseId,
     priority: u32,
 
-    ptn_tick: i32,
     ptn_amp: Amp,
     ptn_each_dur: i32,
     ptn_arp_type: i32,
@@ -43,12 +42,12 @@ pub struct BrokenPattern {
     flt: FloatingTick,
 
     // for super's member
-    whole_tick: i32,
     destroy: bool,
     first_msr_num: i32,
     msr_top: AbsTick, //   パターンを鳴らす小節の頭
-    next_tick: i32,   //   次に呼ばれる小節内の Tick 数
-    next: NextTick,   //   次に呼ばれる時点
+    end_tick: i32, //   パターンの終わりの小節内の Tick 数（パターンの終わりと小節の終わりの早いほう）
+    next_tick: i32, //   次に音を鳴らす小節内の Tick 数
+    next: NextTick, //   次に呼ばれる時点（次に音を鳴らす時点）
 }
 impl BrokenPattern {
     pub fn new(
@@ -57,7 +56,7 @@ impl BrokenPattern {
         part: u32, // loop pid
         keynote: u8,
         inst_part: InstPart,
-        (msr, msr_top): (i32, AbsTick), // (crnt_msr, その小節の頭)
+        (msr, msr_top, msr_len): (i32, AbsTick, i32), // (crnt_msr, その小節の頭, その小節の長さ)
         (ptn, ana, artic_rate, phrase_amp): (BrkPatternEvt, &[AnaEvt], i32, i16),
         //        ptn: BrkPatternEvt,
         //        ana: &[AnaEvt],
@@ -78,7 +77,6 @@ impl BrokenPattern {
                 elps_type: ElapseType::TpBrokenPattern,
             },
             priority: PRI_DYNPTN,
-            ptn_tick: ptn.tick as i32,
             ptn_amp: ptn.amp,
             ptn_each_dur: ptn.each_dur as i32,
             ptn_arp_type: ptn.figure as i32,
@@ -95,12 +93,12 @@ impl BrokenPattern {
             phrase_amp,
             flt: FloatingTick::new(false),
             // for super's member
-            whole_tick: ptn.dur as i32,
             destroy: false,
             first_msr_num: msr,
             msr_top,
-            next_tick: 0,
-            next: NextTick::At(msr_top),
+            end_tick: (ptn.tick as i32 + ptn.dur as i32).min(msr_len),
+            next_tick: ptn.tick as i32,
+            next: NextTick::At(msr_top + ptn.tick as i32),
         }))
     }
     fn generate_event(&mut self, crnt_: &CrntTick, estk: &mut ElapseStack) -> i32 {
@@ -120,10 +118,10 @@ impl BrokenPattern {
         }
         self.recalc_next_tick(crnt_)
     }
-    fn recalc_next_tick(&mut self, crnt_: &CrntTick) -> i32 {
-        // 次の Tick を計算する
+    fn recalc_next_tick(&mut self, _crnt_: &CrntTick) -> i32 {
+        // 次の Tick を計算する。パターンの終わりか小節の終わりで打ち切る
         let next_tick = self.next_tick + self.ptn_each_dur;
-        if next_tick >= crnt_.tick_for_onemsr || next_tick >= self.whole_tick {
+        if next_tick >= self.end_tick {
             END_OF_DATA
         } else {
             next_tick
@@ -242,10 +240,9 @@ impl BrokenPattern {
             crnt_ev.dur = ((old * self.artic_rate) / 100) as i16;
         }
 
-        let evt_tick = self.flt.disperse_tick(
-            self.msr_top + self.ptn_tick + self.ptn_each_dur * (self.play_counter as i32),
-            estk.tg().get_bpm(),
-        );
+        let evt_tick = self
+            .flt
+            .disperse_tick(self.msr_top + self.next_tick, estk.tg().get_bpm());
         let nt = create_note(
             self.inst_part,
             self.play_counter as u32, //  read pointer
@@ -308,7 +305,7 @@ impl Elapse for BrokenPattern {
             return;
         }
 
-        if crnt_.msr > self.first_msr_num || crnt_.tick_in_msr >= self.whole_tick + self.ptn_tick {
+        if crnt_.msr > self.first_msr_num || crnt_.tick_in_msr >= self.end_tick {
             self.next = NextTick::Finished;
             self.destroy = true;
         } else if crnt_.tick_in_msr >= self.next_tick {
