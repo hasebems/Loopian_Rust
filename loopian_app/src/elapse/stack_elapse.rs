@@ -412,6 +412,12 @@ impl ElapseStack {
         // change beat event
         if self.tg.change_meter_at_msrtop() {
             *crnt_ = self.tg.get_crnt_tick(); //再設定
+            // composition は、小節の数え方を続けたまま、1 小節の拍数を新しい拍子に合わせる
+            let (tick_for_onemsr, tick_for_beat) = self.tg.get_beat_tick();
+            let beat_num = (tick_for_onemsr / tick_for_beat) as usize;
+            for pt in self.piano_part.iter().chain(self.violin_part.iter()) {
+                pt.borrow_mut().get_cmps_med().fit_meter(beat_num);
+            }
         }
         // for GUI(8indicator)
         self.update_gui_at_msrtop();
@@ -678,15 +684,26 @@ impl ElapseStack {
             part.borrow_mut().set_sync();
         }
     }
+    fn call_violin_sync(&mut self, min: usize, max: usize) {
+        for i in min..=max {
+            let part = self.violin_part[i - VIOLIN1].clone();
+            let crnt_ = self.last_crnt_tick;
+            part.borrow_mut().set_sync(&crnt_, self);
+        }
+    }
     fn sync(&mut self, msg: MsgSync) {
         match msg {
             MsgSync::Part(part) if part < MAX_KBD_PART as i16 => {
                 self.call_sync(part as usize, part as usize)
             }
+            MsgSync::Part(part) if (VIOLIN1..=VIOLIN2).contains(&(part as usize)) => {
+                self.call_violin_sync(part as usize, part as usize)
+            }
             MsgSync::Left => self.call_sync(LEFT1, LEFT2),
             MsgSync::Right => self.call_sync(RIGHT1, RIGHT2),
             MsgSync::All => {
                 self.call_sync(LEFT1, RIGHT2);
+                self.call_violin_sync(VIOLIN1, VIOLIN2);
                 self.call_pedal_sync(DAMPER_PART, SHIFT_PART);
             }
             _ => {}
@@ -790,13 +807,24 @@ impl ElapseStack {
             }
         }
     }
+    /// 拍子だけを変える。鳴っているループ（フレーズ、composition、ペダル）は止めず、頭にも戻さない。
+    /// 揃え直したいときは、ユーザーが改めて sync を送る
     fn set_meter(&mut self, msg: [i16; 2]) {
         let meter = Meter(msg[0] as i32, msg[1] as i32);
         if self.during_play {
+            // 次の小節頭から。鳴り終わったあとの小節頭を、新しい小節線で数え直す
             self.tg.reserve_meter(meter);
-        }
-        self.sync(MsgSync::All);
-        if !self.during_play {
+            let crnt_ = self.last_crnt_tick;
+            let parts: Vec<_> = self
+                .piano_part
+                .iter()
+                .chain(self.violin_part.iter())
+                .cloned()
+                .collect();
+            for pt in parts {
+                pt.borrow_mut().meter_reserved(&crnt_, self);
+            }
+        } else {
             self.tg.set_meter(meter);
             self.last_crnt_tick.tick_for_onemsr = self.tg.get_beat_tick().0;
         }
@@ -817,14 +845,16 @@ impl ElapseStack {
     }
     fn composition(&mut self, part_num: i16, evts: CmpData) {
         println!("Received Composition Message! Part: {}", part_num);
+        // cmd は、拍子変更の予約も反映した拍子で composition を読んでいるので、予約を含めた最後の拍子で読む
+        let beat_tick = self.tg.meter_map().latest_beat_tick();
         if (0..MAX_ALL_KBD_PART).contains(&(part_num as usize)) {
             self.piano_part[part_num as usize]
                 .borrow_mut()
-                .rcv_cmps_msg(evts, self.tg().get_beat_tick());
+                .rcv_cmps_msg(evts, beat_tick);
         } else if (VIOLIN1..=FLOW_VN_PART).contains(&(part_num as usize)) {
             self.violin_part[part_num as usize - VIOLIN1]
                 .borrow_mut()
-                .rcv_cmps_msg(evts, self.tg().get_beat_tick());
+                .rcv_cmps_msg(evts, beat_tick);
         }
     }
     #[allow(dead_code)]

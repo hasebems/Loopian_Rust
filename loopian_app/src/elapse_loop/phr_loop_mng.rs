@@ -46,8 +46,9 @@ impl PhrStock {
         self.phr.whole_tick as i32 - self.lead
     }
     /// 前にのりしろを足す。後ろには足さない（古い instance は本体の終わりで終わる）
-    /// 弱起は、cmd が弱起の拍の前に入れた休符を読み飛ばし、弱起の開始の LOOP_MARGIN 前をデータの頭にする
-    fn with_margin(mut msg: PhrData, tick_for_onemsr: i32) -> Self {
+    /// 弱起は、cmd が弱起の拍の前に入れた休符を読み飛ばし、弱起の開始の LOOP_MARGIN 前をデータの頭にする。
+    /// 弱起の小節の長さは、cmd がフレーズを読んだ拍子（msg.msr_tick）で数える
+    fn with_margin(mut msg: PhrData) -> Self {
         if msg.whole_tick == 0 {
             return Self { phr: msg, lead: 0 };
         }
@@ -56,7 +57,7 @@ impl PhrStock {
         } else {
             // 休符は 4 分音符なので拍子の分母によらない
             let auftakt_start = (msg.auftakt as i32 - 1) * DEFAULT_TICK_FOR_QUARTER;
-            let auftakt_len = tick_for_onemsr - auftakt_start;
+            let auftakt_len = msg.msr_tick as i32 - auftakt_start;
             (LOOP_MARGIN - auftakt_start, LOOP_MARGIN + auftakt_len)
         };
         msg.whole_tick += shift as i16;
@@ -305,6 +306,43 @@ impl PhrLoopManager {
     }
     pub fn stop(&mut self) {
         self.reserved_start = None;
+    }
+    /// 拍子変更を予約したあとにコールされる。鳴り終わったあとの最初の小節頭を、新しい小節線で数え直す。
+    /// すでに作った次のループの instance が、まだ本体を始めておらず、本体の開始が新しい小節線で小節の途中になるときは、
+    /// 次の小節頭（1 小節より短い分だけ後ろ）から本体を始めるように作り直す（nobar() でないフレーズは小節頭から始まるため）。
+    /// これが起きるのは、lead（のりしろ + 弱起）が今の 1 小節より長いときだけ。
+    /// 弱起がもう鳴り始めていれば、鳴った音はそのままにして、まだ鳴っていない音から続ける（追いかけ再生と同じ）。
+    /// 残りの弱起の音は、ずらした分だけ遅れて鳴る
+    pub fn meter_reserved(&mut self, crnt_: &CrntTick, estk: &mut ElapseStack, pbp: PartBasicPrm) {
+        let mm = estk.tg().meter_map();
+        for w in [self.phr_instance_a.as_mut(), self.phr_instance_b.as_mut()]
+            .into_iter()
+            .flatten()
+        {
+            w.end_msr_top = mm.ceil_msr_top(w.body_end);
+            if !w.nobar {
+                w.loop_msrs = mm.to_msr_tick(w.end_msr_top).0 - w.body_msr;
+            }
+        }
+        let Some(w) = self.crnt_phr() else {
+            return;
+        };
+        let new_body = mm.ceil_msr_top(w.body_start);
+        if w.nobar || crnt_.tick >= w.body_start || new_body == w.body_start {
+            return;
+        }
+        // まだ鳴っていない最初のイベントの、データの頭からの tick
+        let resume = w.phrase.borrow().next_tick_in_phrase();
+        // 古い instance は消す（すでに鳴っている音はそのまま鳴る）
+        if self.a_is_gened_last {
+            self.del_a();
+        } else {
+            self.del_b();
+        }
+        self.gen_instance(new_body, estk, pbp);
+        if let Some(nw) = self.last_gen_mut() {
+            nw.phrase.borrow_mut().set_forward(resume);
+        }
     }
     pub fn rcv_phrase(
         &mut self,
@@ -586,9 +624,7 @@ impl PhrLoopManager {
         pbp: PartBasicPrm,
         during_play: bool,
     ) {
-        // cmd は拍子変更の予約も反映した拍子で変換しているので、予約を含めた最後の拍子で弱起を読む
-        let tick_for_onemsr = estk_.tg().meter_map().latest_tick_for_onemsr();
-        let stock = PhrStock::with_margin(msg, tick_for_onemsr);
+        let stock = PhrStock::with_margin(msg);
 
         match stock.phr.vari.clone() {
             PhraseAs::Normal => {

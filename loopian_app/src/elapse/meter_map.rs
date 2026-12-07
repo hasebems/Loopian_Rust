@@ -144,9 +144,10 @@ impl MeterMap {
     pub fn latest_meter(&self) -> Meter {
         self.segs[self.segs.len() - 1].meter
     }
-    /// 予約を含めて、最後に入っている拍子の 1 小節の tick 数
-    pub fn latest_tick_for_onemsr(&self) -> i32 {
-        self.segs[self.segs.len() - 1].tick_for_onemsr
+    /// 予約を含めて、最後に入っている拍子の (1 小節, 1 拍) の tick 数
+    pub fn latest_beat_tick(&self) -> (i32, i32) {
+        let seg = &self.segs[self.segs.len() - 1];
+        (seg.tick_for_onemsr, seg.tick_for_beat)
     }
     /// t を含む区間。t が先頭より前なら先頭の区間
     fn seg_at(&self, t: AbsTick) -> &MeterSeg {

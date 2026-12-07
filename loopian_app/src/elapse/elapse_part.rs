@@ -100,6 +100,15 @@ impl Part {
     pub fn set_turnnote(&mut self, tn: i16) {
         self.pm.set_turnnote(tn);
     }
+    /// 拍子変更を予約したあとにコールされる（鳴っているループは止めない）
+    pub fn meter_reserved(&mut self, crnt_: &CrntTick, estk_: &mut ElapseStack) {
+        let pbp = PartBasicPrm {
+            part_num: self.id.sid,
+            keynote: self.keynote,
+            sync_flag: self.sync_next_msr_flag,
+        };
+        self.pm.meter_reserved(crnt_, estk_, pbp);
+    }
     /// sync command 発行時にコールされる
     pub fn set_sync(&mut self, crnt_: &CrntTick, estk_: &mut ElapseStack) {
         self.cm.state_reserve = true;

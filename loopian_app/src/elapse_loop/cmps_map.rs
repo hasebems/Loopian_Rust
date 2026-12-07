@@ -36,9 +36,8 @@ pub struct CompositionMap {
     root_for_ui: i16,
     tbl_for_ui: i16,
     vari_num: i16,
-    whole_tick: i32,
-    max_msr: usize,
-    max_beat: usize,
+    max_msr: usize,  // ループの小節数。拍子が変わっても変えない
+    max_beat: usize, // 1 小節の拍数。拍子が変わったら合わせる（fit_beat）
 }
 impl CompositionMap {
     pub fn new(evts: Vec<CmpEvt>, whole_tick: i32, max_msr: usize, max_beat: usize) -> Self {
@@ -51,7 +50,6 @@ impl CompositionMap {
             root_for_ui: NO_ROOT,
             tbl_for_ui: NO_TABLE,
             vari_num: 0,
-            whole_tick,
             max_msr,
             max_beat,
         }
@@ -135,31 +133,35 @@ impl CompositionMap {
         let p = self.chord_list.get(idx.checked_sub(1)?)?;
         Some((p.chord.clone(), p.is_evt && p.pos == (msr, beat)))
     }
-    pub fn reunfold(&mut self, new_beat: i32, whole_tick: i32) {
-        // beat の変更に伴い、和音を拍番号のまま並べ直す。
-        // 増えた拍は各小節の最後の拍を写し、減った拍は捨てる
+    /// 1 小節の拍数を beat_num に合わせる。和音は拍番号のまま並べ直し、
+    /// 増えた拍は各小節の最後の拍の和音を延ばし（イベントは起こさない）、減った拍は捨てる
+    pub fn fit_beat(&mut self, beat_num: usize) {
+        if beat_num == self.max_beat || beat_num == 0 {
+            return;
+        }
         let grid = self.expand();
-        let mut new_grid: ChordGrid = vec![vec![None; new_beat as usize]; self.max_msr];
+        let last = self.max_beat.saturating_sub(1);
+        let mut new_grid: ChordGrid = vec![vec![None; beat_num]; self.max_msr];
         for (i, row) in new_grid.iter_mut().enumerate() {
             for (j, cell) in row.iter_mut().enumerate() {
-                *cell = grid[i]
-                    .get(j.min(self.max_beat.saturating_sub(1)))
-                    .cloned()
-                    .flatten();
+                *cell = if j < self.max_beat {
+                    grid[i][j].clone()
+                } else {
+                    grid[i][last].clone().map(|(c, _)| (c, false))
+                };
             }
         }
         self.chord_list = Self::compress(&new_grid);
-        self.max_beat = new_beat as usize;
-        self.whole_tick = whole_tick;
+        self.max_beat = beat_num;
+    }
+    pub fn max_msr(&self) -> usize {
+        self.max_msr
     }
     pub fn first_msr_num(&self) -> i32 {
         self.first_msr_num
     }
     pub fn set_first_msr_num(&mut self, first_msr_num: i32) {
         self.first_msr_num = first_msr_num;
-    }
-    pub fn whole_tick(&self) -> i32 {
-        self.whole_tick
     }
     fn check_msr_beat(msr: isize, beat: isize) -> (isize, isize) {
         if !(0..=100).contains(&msr) || !(0..=20).contains(&beat) {
@@ -178,7 +180,7 @@ impl CompositionMap {
         } else if beat > max_beat_idx {
             beat = max_beat_idx;
         }
-        let loop_size = (self.whole_tick as isize / (crnt_.tick_for_onemsr as isize).max(1)).max(1);
+        let loop_size = (self.max_msr as isize).max(1);
         let mut msr = if crnt_.msr >= self.first_msr_num {
             (crnt_.msr - self.first_msr_num) as isize
         } else {
@@ -337,9 +339,9 @@ impl CmpsLoopMediator {
                 self.new_loop(crnt_, estk);
             } else {
                 // 現在の Loop Obj が終了していない時
-                // 現在の Phrase より新しい Phrase の whole_tick が大きい場合、
-                // 新しい Phrase に更新する
-                if self.next_whole_tick() >= self.whole_tick() {
+                // 現在の Composition より新しい Composition の小節数が同じか多い場合、
+                // 新しい Composition に更新する
+                if self.next_max_msr() >= self.max_msr {
                     self.state_reserve = false;
                     self.proc_forward_cmps_by_evt(estk);
                 }
@@ -362,17 +364,10 @@ impl CmpsLoopMediator {
         } else {
             let max_msr = (msg.whole_tick as i32 / tick_for_onemsr) as usize;
             let max_beat = (tick_for_onemsr / tick_for_onebeat) as usize;
-            self.next_cmps = Some(Box::new(CompositionMap::new(
-                msg.evts,
-                msg.whole_tick as i32,
-                max_msr,
-                max_beat,
-            )));
+            let mut nxt = CompositionMap::new(msg.evts, msg.whole_tick as i32, max_msr, max_beat);
             // 新しい CompositionMap の first_msr_num を設定
-            if let Some(ref mut nxt) = self.next_cmps {
-                let fm = self.first_msr_num + msg.whole_tick as i32 / tick_for_onemsr;
-                nxt.set_first_msr_num(fm);
-            }
+            nxt.set_first_msr_num(self.first_msr_num + max_msr as i32);
+            self.next_cmps = Some(Box::new(nxt));
         }
         #[cfg(feature = "verbose")]
         println!("Received next_cmps > {:?}", self.next_cmps);
@@ -387,6 +382,21 @@ impl CmpsLoopMediator {
         self.next_cmps = None;
         self.do_loop = true;
     }
+    /// 拍子が変わったときにコールされる。小節の数え方は続けたまま、1 小節の拍数を合わせる
+    pub fn fit_meter(&mut self, beat_num: usize) {
+        for cmp in [self.cmps.as_mut(), self.next_cmps.as_mut()]
+            .into_iter()
+            .flatten()
+        {
+            cmp.fit_beat(beat_num);
+        }
+        self.max_beat = beat_num as i32;
+    }
+    /// 今の拍子の 1 小節の拍数
+    fn beat_num(estk: &ElapseStack) -> usize {
+        let (tick_for_onemsr, tick_for_beat) = estk.tg().get_beat_tick();
+        (tick_for_onemsr / tick_for_beat) as usize
+    }
     /// 新たに Loop Obj.を生成
     fn new_loop(&mut self, crnt_: &CrntTick, estk: &mut ElapseStack) {
         if let Some(ref nxcmps) = self.next_cmps {
@@ -396,12 +406,9 @@ impl CmpsLoopMediator {
                 crnt_.msr, crnt_.tick_in_msr
             );
             self.first_msr_num = self.loop_top_msr(crnt_); // 計測開始の更新
-            let whole_tick = nxcmps.whole_tick();
-            let (tick_for_onemsr, tick_for_beat) = estk.tg().get_beat_tick();
-            (self.max_msr, self.max_beat) =
-                Self::calc_msr_beat(whole_tick, tick_for_onemsr, tick_for_beat);
+            self.max_msr = nxcmps.max_msr() as i32;
 
-            if whole_tick == 0 {
+            if self.max_msr == 0 {
                 self.state_reserve = true; // 次小節冒頭で呼ばれるように
                 self.cmps = None;
             } else {
@@ -415,28 +422,15 @@ impl CmpsLoopMediator {
             self.clear_cmp_prm();
             self.clear_cmps_ev = false;
         } else {
-            // next_cmps が空の場合: 拍子が変わってイベントが発生したとき、
-            // あるいは start 直後に前倒し生成した cmps を、鳴らし始める小節で確定させる時
-            // (いずれも self.cmps はそのまま再生し、first_msr_num/beat 情報のみ更新する)
+            // next_cmps が空の場合: sync のとき、あるいは start 直後に前倒し生成した cmps を、
+            // 鳴らし始める小節で確定させる時（self.cmps はそのまま再生し、first_msr_num のみ更新する）
             self.first_msr_num = self.loop_top_msr(crnt_);
-            let mut max_msr = 0;
-            let mut max_beat = 0;
             if let Some(ref mut cmp) = self.cmps {
                 cmp.set_first_msr_num(self.first_msr_num);
-                max_msr = cmp.max_msr as i32;
-                max_beat = cmp.max_beat as i32;
-            }
-            let (tick_for_onemsr, tick_for_beat) = estk.tg().get_beat_tick();
-            let whole_tick = max_msr * tick_for_onemsr;
-            let (_new_msr, new_beat) =
-                Self::calc_msr_beat(whole_tick, tick_for_onemsr, tick_for_beat);
-            if max_beat != new_beat {
-                // 拍子が変わっていたら、Chord Map を更新する
-                if let Some(ref mut cmp) = self.cmps {
-                    cmp.reunfold(new_beat, whole_tick);
-                }
             }
         }
+        // 受け取ってから拍子が変わっていることがあるので、今の拍子に合わせる
+        self.fit_meter(Self::beat_num(estk));
     }
     /// start 直後で、鳴らし始める小節の前か
     fn before_start(&self, crnt_: &CrntTick) -> bool {
@@ -455,17 +449,9 @@ impl CmpsLoopMediator {
             cmp.set_first_msr_num(self.first_msr_num);
         }
     }
-    /// 新しい Phrase を早送りして更新する
+    /// 新しい Composition を早送りして更新する
     fn proc_forward_cmps_by_evt(&mut self, estk: &mut ElapseStack) {
-        // その時の beat 情報で、whole_tick を loop_measure に換算
-        let whole_tick = if let Some(ref nxcmps) = self.next_cmps {
-            nxcmps.whole_tick()
-        } else {
-            0
-        };
-        let (tick_for_onemsr, tick_for_beat) = estk.tg().get_beat_tick();
-        (self.max_msr, self.max_beat) =
-            Self::calc_msr_beat(whole_tick, tick_for_onemsr, tick_for_beat);
+        self.max_msr = self.next_max_msr();
 
         // Composition の更新
         self.loop_id += 1;
@@ -477,35 +463,13 @@ impl CmpsLoopMediator {
         if let Some(ref mut cmp) = self.cmps {
             cmp.set_first_msr_num(fmsrnum);
         }
+        self.fit_meter(Self::beat_num(estk));
         #[cfg(feature = "verbose")]
-        println!("Replace Composition Loop! --whole tick: {whole_tick}");
+        println!("Replace Composition Loop! --max msr: {}", self.max_msr);
     }
-    /// whole_tick を loop_measure と beat に換算する
-    fn calc_msr_beat(whole_tick: i32, tick_for_onemsr: i32, tick_for_beat: i32) -> (i32, i32) {
-        // その時の beat 情報で、whole_tick を loop_measure に換算
-        let plus_one = if whole_tick % tick_for_onemsr == 0 {
-            0
-        } else {
-            1
-        };
-        (
-            whole_tick / tick_for_onemsr + plus_one,
-            tick_for_onemsr / tick_for_beat,
-        )
-    }
-    fn next_whole_tick(&self) -> i32 {
-        if let Some(ref nxcmps) = self.next_cmps {
-            nxcmps.whole_tick()
-        } else {
-            0
-        }
-    }
-    fn whole_tick(&self) -> i32 {
-        if let Some(ref cmp) = self.cmps {
-            cmp.whole_tick()
-        } else {
-            0
-        }
+    /// 次の Composition の小節数（なければ 0）
+    fn next_max_msr(&self) -> i32 {
+        self.next_cmps.as_ref().map_or(0, |c| c.max_msr() as i32)
     }
 
     /// 一度 Mediator（仲介者）を通してから、CompositionMap のサービスを利用する

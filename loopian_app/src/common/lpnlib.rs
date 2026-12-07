@@ -269,10 +269,12 @@ pub enum PedalType {
     Sostenuto,
     Shift,
 }
+/// PedalEvt の beat で、小節の最後の拍を表す（小節の終わりで離す）。鳴らすときの拍子で、最後の拍に置く
+pub const PEDAL_MSR_END: i16 = -1;
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
 pub struct PedalEvt {
-    pub msr: i16, // measure number
-    pub beat: i16,
+    pub msr: i16,           // measure number
+    pub beat: i16,          // PEDAL_MSR_END: 小節の最後の拍
     pub front: bool,        // true: front of beat, false: back of beat
     pub position: PedalPos, // pedal position
 }
@@ -482,6 +484,9 @@ pub struct PhrData {
     pub ana: Vec<AnaEvt>,
     pub vari: PhraseAs,
     pub auftakt: i16, // 0:no auftakt, 1..:auftakt(beat number)
+    /// 入力を読んだときの 1 小節の tick。拍子を変えても、データはこの拍子で読んだまま鳴らす
+    /// （弱起の長さ、ペダルのデータの小節数に使う）
+    pub msr_tick: i16,
 }
 impl PhrData {
     pub fn empty() -> Self {
@@ -493,6 +498,7 @@ impl PhrData {
             ana: Vec::new(),
             vari: PhraseAs::Normal,
             auftakt: 0,
+            msr_tick: 0,
         }
     }
 }

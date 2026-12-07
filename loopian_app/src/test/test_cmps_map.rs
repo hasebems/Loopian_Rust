@@ -55,7 +55,10 @@ impl RefMap {
         for (i, row) in new_map.iter_mut().enumerate() {
             for (j, cell) in row.iter_mut().enumerate() {
                 if j >= self.max_beat {
-                    *cell = self.grid[i][self.max_beat - 1].clone();
+                    // 増えた拍は最後の拍の和音を延ばす（イベントは起こさない）
+                    *cell = self.grid[i][self.max_beat - 1]
+                        .clone()
+                        .map(|(c, _)| (c, false));
                 } else {
                     *cell = self.grid[i][j].clone();
                 }
@@ -134,7 +137,7 @@ fn same_as_grid() {
                 // 拍子の変更（拍の数を増やす・減らす）
                 let new_beat = rng.random_range(1..=7);
                 refm.reunfold(new_beat);
-                cmap.reunfold(new_beat as i32, (new_beat * 480 * max_msr) as i32);
+                cmap.fit_beat(new_beat);
             }
             for m in 0..max_msr + 2 {
                 for b in 0..refm.max_beat + 2 {

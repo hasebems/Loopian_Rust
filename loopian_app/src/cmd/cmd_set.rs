@@ -276,12 +276,12 @@ impl LoopianCmd {
         self.sndr
             .send_all_vari_and_phrase(self.get_input_part(), &self.dtstk);
     }
+    /// 拍子だけを変える。入力済みのデータは、入力したときの拍子のまま変換し直さず、送り直さない。
+    /// これから入力するものは、新しい拍子で読む
     pub fn change_meter(&mut self, numerator: i16, denominator: i16) {
         self.dtstk.change_beat(numerator, denominator);
         self.sndr
             .send_msg_to_elapse(ElpsMsg::SetMeter([numerator, denominator]));
-        self.sndr
-            .send_all_vari_and_phrase(self.get_input_part(), &self.dtstk);
     }
     fn change_input_mode(&mut self, imd: &str) -> bool {
         if imd == "fixed" {

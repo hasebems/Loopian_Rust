@@ -587,6 +587,10 @@ impl PhraseLoop {
     pub fn cut_at(&mut self, at: AbsTick) {
         self.cut = Some(self.cut.map_or(at, |c| c.min(at)));
     }
+    /// まだ鳴らしていない最初のイベントの、データの頭からの tick
+    pub fn next_tick_in_phrase(&self) -> i32 {
+        self.next_tick_in_phrase
+    }
     /// Loopの途中から再生する。elapsed_tick: データの頭からの経過 tick
     pub fn set_forward(&mut self, elapsed_tick: i32) {
         let mut next_tick: i32;

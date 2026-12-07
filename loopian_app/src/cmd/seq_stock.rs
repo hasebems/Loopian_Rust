@@ -129,6 +129,21 @@ fn combine_additional(raw: &str, input_vec: Vec<String>) -> Vec<String> {
     new_vec
 }
 
+/// データを読む拍子（1 小節と 1 拍の tick 数）。入力したときの拍子で、あとで拍子を変えても変えない
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InputMeter {
+    pub tick_for_onemsr: i32,
+    pub tick_for_beat: i32,
+}
+impl Default for InputMeter {
+    fn default() -> Self {
+        Self {
+            tick_for_onemsr: DEFAULT_TICK_FOR_ONE_MEASURE,
+            tick_for_beat: DEFAULT_TICK_FOR_QUARTER,
+        }
+    }
+}
+
 // SeqDataStock の責務
 //  入力された Phrase/Composition Data の変換と保持
 #[derive(Debug)]
@@ -139,13 +154,14 @@ pub struct SeqDataStock {
     input_mode: InputMode,
     cluster_memory: String,
     pending: Option<PendingPhrase>,
-    common_vari: Vec<Vec<String>>,
+    /// `@n=[...]` の生テキストと、入力したときの拍子
+    common_vari: Vec<(Vec<String>, InputMeter)>,
     /// 各 Variation 番号(index)を、現在 Composition で参照している
     /// パート番号の一覧。`{X@n}` を設定したパートを記録しておき、
     /// `@n=[...]` が変更された時にそのパートへ再送するために使う。
     common_vari_subscribers: Vec<Vec<usize>>,
-    tick_for_onemsr: i32,
-    tick_for_beat: i32,
+    /// これから入力するものを読む拍子（`set.meter` で変わる）
+    meter: InputMeter,
     bpm: i16,
 }
 impl SeqDataStock {
@@ -166,10 +182,9 @@ impl SeqDataStock {
             input_mode: InputMode::Closer,
             cluster_memory: "".to_string(),
             pending: None,
-            common_vari: vec![Vec::new(); MAX_VARIATION],
+            common_vari: vec![(Vec::new(), InputMeter::default()); MAX_VARIATION],
             common_vari_subscribers: vec![Vec::new(); MAX_VARIATION],
-            tick_for_onemsr: DEFAULT_TICK_FOR_ONE_MEASURE,
-            tick_for_beat: DEFAULT_TICK_FOR_QUARTER,
+            meter: InputMeter::default(),
             bpm: DEFAULT_BPM,
         }
     }
@@ -272,23 +287,21 @@ impl SeqDataStock {
             if vari != PhraseAs::Normal {
                 self.check_vari_nobar(&normalized_vec)?;
             }
-            self.pdt[ptnum][num].set_raw_vec(normalized_vec, Some(&self.cluster_memory));
-            self.pdt[ptnum][num].set_recombined(
-                Some(self.input_mode),
-                self.tick_for_onemsr,
-                self.tick_for_beat,
-                Some(false),
+            self.pdt[ptnum][num].set_raw_vec(
+                normalized_vec,
+                Some(&self.cluster_memory),
+                self.meter,
             );
+            self.pdt[ptnum][num].set_recombined(Some(self.input_mode), Some(false));
             return Ok(());
         } else if (DAMPER_PART..=SHIFT_PART).contains(&part) {
             // Damper/Sostenuto/Shift part の場合
-            if self.pdldt[part - MAX_ALL_KBD_PART].set_raw(normalized_vec.join("."), None) {
-                self.pdldt[part - MAX_ALL_KBD_PART].set_recombined(
-                    None,
-                    self.tick_for_onemsr,
-                    self.tick_for_beat,
-                    None,
-                );
+            if self.pdldt[part - MAX_ALL_KBD_PART].set_raw(
+                normalized_vec.join("."),
+                None,
+                self.meter,
+            ) {
+                self.pdldt[part - MAX_ALL_KBD_PART].set_recombined(None, None);
                 return Ok(());
             }
             return Err(PhraseCmdError::InvalidPhrase);
@@ -310,7 +323,7 @@ impl SeqDataStock {
         let cmpl = complement_phrase(input_text.to_vec(), &self.cluster_memory);
         if cmpl.note_attribute[0].is_some() && cmpl.nobar() {
             Err(PhraseCmdError::AuftaktWithNobar)
-        } else if cmpl.auftakt_fits(self.tick_for_onemsr) {
+        } else if cmpl.auftakt_fits(self.meter.tick_for_onemsr) {
             Ok(())
         } else {
             Err(PhraseCmdError::InvalidAuftakt)
@@ -325,40 +338,35 @@ impl SeqDataStock {
             &cmpl,
             self.input_mode,
             DEFAULT_NOTE_NUMBER as i32,
-            self.tick_for_onemsr,
+            self.meter.tick_for_onemsr,
         );
         rcmb.overflow && rcmb.do_loop
     }
-    /// `@n=[...]` で確定した生テキストを、part 非依存の共有ストアへ格納する。
+    /// `@n=[...]` で確定した生テキストを、入力したときの拍子と一緒に、part 非依存の共有ストアへ格納する。
     /// この時点では、どのパートの pdt にも complement/recombine は行わず、
     /// elapse への送信も行わない([]+ が閉じただけの状態)。
     pub fn set_common_variation(&mut self, vari: usize, input_text: Vec<String>) -> bool {
         if vari == 0 || vari >= self.common_vari.len() {
             return false;
         }
-        self.common_vari[vari] = input_text;
+        self.common_vari[vari] = (input_text, self.meter);
         true
     }
     /// 共有 Variation ストアの内容を、指定パートの `pdt[ptnum][vari]` に
-    /// (そのパート固有の base_note/tick で)複合・再構成する。
+    /// (そのパート固有の base_note と、`@n=` を入力したときの拍子で)複合・再構成する。
     /// Composition 側で `{X/@n}` が指定された時点で呼ばれる。
     /// 反映できた(=呼び出し元が elapse へ送るべき)場合に true を返す。
     pub fn sync_common_variation_to_part(&mut self, part: usize, vari: usize) -> bool {
-        if vari == 0 || vari >= self.common_vari.len() || self.common_vari[vari].is_empty() {
+        if vari == 0 || vari >= self.common_vari.len() || self.common_vari[vari].0.is_empty() {
             return false;
         }
         let ptnum = ptnum(part);
         if ptnum >= self.pdt.len() {
             return false;
         }
-        let raw = self.common_vari[vari].clone();
-        if self.pdt[ptnum][vari].set_raw_vec(raw, Some(&self.cluster_memory)) {
-            self.pdt[ptnum][vari].set_recombined(
-                Some(self.input_mode),
-                self.tick_for_onemsr,
-                self.tick_for_beat,
-                Some(false),
-            );
+        let (raw, meter) = self.common_vari[vari].clone();
+        if self.pdt[ptnum][vari].set_raw_vec(raw, Some(&self.cluster_memory), meter) {
+            self.pdt[ptnum][vari].set_recombined(Some(self.input_mode), Some(false));
             true
         } else {
             false
@@ -392,7 +400,7 @@ impl SeqDataStock {
     }
     /// `!clear` 等、全データ消去時に共有 Variation ストアと購読情報も消去する。
     pub fn clear_common_variation(&mut self) {
-        for v in self.common_vari.iter_mut() {
+        for (v, _) in self.common_vari.iter_mut() {
             v.clear();
         }
         for s in self.common_vari_subscribers.iter_mut() {
@@ -402,35 +410,28 @@ impl SeqDataStock {
     pub fn del_raw_phrase(&mut self, part: usize) {
         if part < MAX_KBD_PART {
             for i in 0..(MAX_VARIATION + 1) {
-                if self.pdt[part][i].set_raw("[]".to_string(), Some(&self.cluster_memory)) {
-                    self.pdt[part][i].set_recombined(
-                        Some(self.input_mode),
-                        self.tick_for_onemsr,
-                        self.tick_for_beat,
-                        Some(false),
-                    );
+                if self.pdt[part][i].set_raw(
+                    "[]".to_string(),
+                    Some(&self.cluster_memory),
+                    self.meter,
+                ) {
+                    self.pdt[part][i].set_recombined(Some(self.input_mode), Some(false));
                 }
             }
         } else if (DAMPER_PART..=SHIFT_PART).contains(&part) {
             // Damper/Sostenuto/Shift part の場合
-            if self.pdldt[part - MAX_ALL_KBD_PART].set_raw("[]".to_string(), None) {
-                self.pdldt[part - MAX_ALL_KBD_PART].set_recombined(
-                    None,
-                    self.tick_for_onemsr,
-                    self.tick_for_beat,
-                    None,
-                );
+            if self.pdldt[part - MAX_ALL_KBD_PART].set_raw("[]".to_string(), None, self.meter) {
+                self.pdldt[part - MAX_ALL_KBD_PART].set_recombined(None, None);
             }
         } else if (VIOLIN1..=VIOLIN2).contains(&part) {
             let ptnum = ptnum(part);
             for i in 0..(MAX_VARIATION + 1) {
-                if self.pdt[ptnum][i].set_raw("[]".to_string(), Some(&self.cluster_memory)) {
-                    self.pdt[ptnum][i].set_recombined(
-                        Some(self.input_mode),
-                        self.tick_for_onemsr,
-                        self.tick_for_beat,
-                        Some(false),
-                    );
+                if self.pdt[ptnum][i].set_raw(
+                    "[]".to_string(),
+                    Some(&self.cluster_memory),
+                    self.meter,
+                ) {
+                    self.pdt[ptnum][i].set_recombined(Some(self.input_mode), Some(false));
                 }
             }
         }
@@ -445,9 +446,9 @@ impl SeqDataStock {
     ) -> Result<Vec<usize>, CompositionCmdError> {
         let ptnum = ptnum(part);
         if ptnum < MAX_INST_PART
-            && let Some(refs) = self.cdt[ptnum].set_raw_vec(input_text)
+            && let Some(refs) = self.cdt[ptnum].set_raw_vec(input_text, self.meter)
         {
-            self.cdt[ptnum].set_recombined(None, self.tick_for_onemsr, self.tick_for_beat, None);
+            self.cdt[ptnum].set_recombined(None, None);
             return Ok(refs);
         }
         if part < MAX_INST_PART {
@@ -456,13 +457,15 @@ impl SeqDataStock {
             Err(CompositionCmdError::InvalidPart)
         }
     }
+    /// これから入力するものを読む拍子を変える。入力済みのデータは、入力したときの拍子のまま変えない
     pub fn change_beat(&mut self, numerator: i16, denomirator: i16) {
         #[cfg(feature = "verbose")]
         println!("beat: {numerator}/{denomirator}");
-        self.tick_for_onemsr =
-            DEFAULT_TICK_FOR_ONE_MEASURE * (numerator as i32) / (denomirator as i32);
-        self.tick_for_beat = DEFAULT_TICK_FOR_QUARTER * 4 / (denomirator as i32);
-        self.recombine_all();
+        self.meter = InputMeter {
+            tick_for_onemsr: DEFAULT_TICK_FOR_ONE_MEASURE * (numerator as i32)
+                / (denomirator as i32),
+            tick_for_beat: DEFAULT_TICK_FOR_QUARTER * 4 / (denomirator as i32),
+        };
     }
     pub fn change_bpm(&mut self, bpm: i16) {
         self.bpm = bpm;
@@ -498,12 +501,7 @@ impl SeqDataStock {
         if update {
             for epd in self.pdt[ptnum].iter_mut() {
                 epd.base_note = new_bd;
-                epd.set_recombined(
-                    Some(self.input_mode),
-                    self.tick_for_onemsr,
-                    self.tick_for_beat,
-                    Some(true),
-                );
+                epd.set_recombined(Some(self.input_mode), Some(true));
             }
         }
         update
@@ -514,32 +512,11 @@ impl SeqDataStock {
     fn recombine_phr_all(&mut self) {
         for pd in self.pdt.iter_mut() {
             for epd in pd.iter_mut() {
-                epd.set_recombined(
-                    Some(self.input_mode),
-                    self.tick_for_onemsr,
-                    self.tick_for_beat,
-                    Some(true),
-                );
+                epd.set_recombined(Some(self.input_mode), Some(true));
             }
         }
         for epdl in self.pdldt.iter_mut() {
-            epdl.set_recombined(None, self.tick_for_onemsr, self.tick_for_beat, None);
-        }
-    }
-    fn recombine_all(&mut self) {
-        for (i, pd) in self.pdt.iter_mut().enumerate() {
-            for epd in pd.iter_mut() {
-                epd.set_recombined(
-                    Some(self.input_mode),
-                    self.tick_for_onemsr,
-                    self.tick_for_beat,
-                    Some(true),
-                );
-            }
-            self.cdt[i].set_recombined(None, self.tick_for_onemsr, self.tick_for_beat, None);
-        }
-        for epdl in self.pdldt.iter_mut() {
-            epdl.set_recombined(None, self.tick_for_onemsr, self.tick_for_beat, None);
+            epdl.set_recombined(None, None);
         }
     }
     fn default_base_note(ptnum: usize) -> i32 {
@@ -558,16 +535,15 @@ impl SeqDataStock {
 //          Data Stock Trait
 //*******************************************************************
 pub trait DataStock {
-    /// Set raw input text and complement data
-    fn set_raw(&mut self, input_text: String, additional_word: Option<&str>) -> bool;
-    /// Recombine to internal format data
-    fn set_recombined(
+    /// Set raw input text and complement data。meter は、このデータを読む拍子（入力したときの拍子）
+    fn set_raw(
         &mut self,
-        input_mode: Option<InputMode>,
-        tick_for_onemsr: i32,
-        tick_for_beat: i32,
-        resend: Option<bool>,
-    );
+        input_text: String,
+        additional_word: Option<&str>,
+        meter: InputMeter,
+    ) -> bool;
+    /// Recombine to internal format data（set_raw で受け取った拍子で読む）
+    fn set_recombined(&mut self, input_mode: Option<InputMode>, resend: Option<bool>);
     /// Get final ElpsMsg
     fn get_final(&self, part: i16, vari: Option<PhraseAs>) -> ElpsMsg;
 }
@@ -580,10 +556,8 @@ pub struct PhraseDataStock {
     base_note: i32,
     raw: Vec<String>,
     cmpl: Option<Box<PhraseComplemented>>,
-    /// 弱起のある入力を、弱起なしとして補完したもの。拍子が変わって弱起が 1 小節に
-    /// 収まらなくなったときに、cmpl の代わりに使う
-    cmpl_no_auftakt: Option<Box<PhraseComplemented>>,
-    auftakt: i16, // elapse に送る弱起の拍（0: なし）
+    meter: InputMeter, // このフレーズを読む拍子（入力したときの拍子）
+    auftakt: i16,      // elapse に送る弱起の拍（0: なし）
     phr: Vec<PhrEvt>,
     ana: Vec<AnaEvt>,
     do_loop: bool,
@@ -597,7 +571,7 @@ impl PhraseDataStock {
             base_note,
             raw: Vec::new(),
             cmpl: None,
-            cmpl_no_auftakt: None,
+            meter: InputMeter::default(),
             auftakt: 0,
             phr: Vec::new(),
             ana: Vec::new(),
@@ -607,27 +581,20 @@ impl PhraseDataStock {
             send_enable: true,
         }
     }
-    fn set_raw_vec(&mut self, input_text: Vec<String>, cluster_word: Option<&str>) -> bool {
+    fn set_raw_vec(
+        &mut self,
+        input_text: Vec<String>,
+        cluster_word: Option<&str>,
+        meter: InputMeter,
+    ) -> bool {
         self.send_enable = true;
         self.raw = input_text.clone();
-
-        let cw = cluster_word.unwrap_or("");
-        let cmpl = complement_phrase(input_text.clone(), cw);
-        self.cmpl_no_auftakt =
-            cmpl.note_attribute[0].map(|_| complement_phrase_ignoring_auftakt(input_text, cw));
-        self.cmpl = Some(cmpl);
+        self.meter = meter;
+        self.cmpl = Some(complement_phrase(input_text, cluster_word.unwrap_or("")));
         if cfg!(feature = "verbose") {
             self.debug_print();
         }
         true
-    }
-    /// この拍子で使う補完結果。弱起が 1 小節に収まらなければ、弱起なしのもの
-    fn cmpl_for(&self, tick_for_onemsr: i32) -> &PhraseComplemented {
-        let cmpl = self.cmpl.as_ref().unwrap();
-        match &self.cmpl_no_auftakt {
-            Some(plain) if !cmpl.auftakt_fits(tick_for_onemsr) => plain,
-            _ => cmpl,
-        }
     }
     pub fn _get_cmpl_nt(&self) -> Vec<String> {
         // for test
@@ -686,29 +653,28 @@ impl PhraseDataStock {
     }
 }
 impl DataStock for PhraseDataStock {
-    fn set_raw(&mut self, input_text: String, cluster_word: Option<&str>) -> bool {
-        self.set_raw_vec(vec![input_text], cluster_word)
-    }
-    fn set_recombined(
+    fn set_raw(
         &mut self,
-        input_mode: Option<InputMode>,
-        tick_for_onemsr: i32,
-        _tick_for_beat: i32,
-        resend: Option<bool>,
-    ) {
+        input_text: String,
+        cluster_word: Option<&str>,
+        meter: InputMeter,
+    ) -> bool {
+        self.set_raw_vec(vec![input_text], cluster_word, meter)
+    }
+    fn set_recombined(&mut self, input_mode: Option<InputMode>, resend: Option<bool>) {
         // 2.5. check empty phrase
         if self.check_empty_phrase() {
             return;
         }
 
         // 3.recombined data
-        let cmpl = self.cmpl_for(tick_for_onemsr);
+        let cmpl = self.cmpl.as_ref().unwrap();
         let auftakt = cmpl.note_attribute[0].unwrap_or(0);
         let rcmb = recombine_to_internal_format(
             cmpl,
             input_mode.unwrap_or(InputMode::Closer),
             self.base_note,
-            tick_for_onemsr,
+            self.meter.tick_for_onemsr,
         );
         if resend.unwrap_or(true) && !rcmb.do_loop {
             // do_loop が false の場合は、再生しない
@@ -754,6 +720,7 @@ impl DataStock for PhraseDataStock {
                     None => PhraseAs::Normal,
                 },
                 auftakt: self.auftakt,
+                msr_tick: self.meter.tick_for_onemsr as i16,
             },
         )
     }
@@ -766,6 +733,7 @@ impl DataStock for PhraseDataStock {
 pub struct CompositionDataStock {
     raw: Vec<String>,
     cmpl_cd: Vec<String>,
+    meter: InputMeter, // この composition を読む拍子（入力したときの拍子）
     chord: Vec<CmpEvt>,
     do_loop: bool,
     whole_tick: i32,
@@ -775,6 +743,7 @@ impl Default for CompositionDataStock {
         Self {
             raw: Vec::new(),
             cmpl_cd: vec!["".to_string()],
+            meter: InputMeter::default(),
             chord: Vec::new(),
             do_loop: true,
             whole_tick: 0,
@@ -783,8 +752,9 @@ impl Default for CompositionDataStock {
 }
 impl CompositionDataStock {
     /// 成功時、入力中に含まれていた `@n` 参照(Variation番号)の一覧を返す。
-    fn set_raw_vec(&mut self, input_text: Vec<String>) -> Option<Vec<usize>> {
+    fn set_raw_vec(&mut self, input_text: Vec<String>, meter: InputMeter) -> Option<Vec<usize>> {
         self.raw = input_text.clone();
+        self.meter = meter;
 
         if let Some(cmpl) = complement_composition(input_text) {
             let refs = scan_variation_refs(&cmpl);
@@ -810,16 +780,15 @@ impl DataStock for CompositionDataStock {
             },
         )
     }
-    fn set_raw(&mut self, input_text: String, _additional_word: Option<&str>) -> bool {
-        self.set_raw_vec(vec![input_text]).is_some()
-    }
-    fn set_recombined(
+    fn set_raw(
         &mut self,
-        _input_mode: Option<InputMode>,
-        tick_for_onemsr: i32,
-        tick_for_beat: i32,
-        _resend: Option<bool>,
-    ) {
+        input_text: String,
+        _additional_word: Option<&str>,
+        meter: InputMeter,
+    ) -> bool {
+        self.set_raw_vec(vec![input_text], meter).is_some()
+    }
+    fn set_recombined(&mut self, _input_mode: Option<InputMode>, _resend: Option<bool>) {
         if self.cmpl_cd == [""] {
             // clear
             self.chord = Vec::new();
@@ -828,8 +797,11 @@ impl DataStock for CompositionDataStock {
             //println!("no_composition...");
         } else {
             // 3.recombined data
-            let (whole_tick, do_loop, rcmb) =
-                recombine_to_chord_loop(&self.cmpl_cd, tick_for_onemsr, tick_for_beat);
+            let (whole_tick, do_loop, rcmb) = recombine_to_chord_loop(
+                &self.cmpl_cd,
+                self.meter.tick_for_onemsr,
+                self.meter.tick_for_beat,
+            );
             self.chord = rcmb;
             self.do_loop = do_loop;
             self.whole_tick = whole_tick;
@@ -848,26 +820,27 @@ impl DataStock for CompositionDataStock {
 #[derive(Debug, Default)]
 pub struct PedalDataStock {
     pub raw: Vec<String>,
+    meter: InputMeter, // whole_tick を数えた拍子（入力したときの拍子）
     pdl: Vec<PhrEvt>,
     do_loop: bool,
     whole_tick: i32,
 }
 impl DataStock for PedalDataStock {
-    fn set_raw(&mut self, input_text: String, _additional_word: Option<&str>) -> bool {
+    fn set_raw(
+        &mut self,
+        input_text: String,
+        _additional_word: Option<&str>,
+        meter: InputMeter,
+    ) -> bool {
         self.raw = complement_pedal(input_text);
+        self.meter = meter;
         #[cfg(feature = "verbose")]
         println!("PedalDataStock: {:?}", self.raw);
         true
     }
-    fn set_recombined(
-        &mut self,
-        _input_mode: Option<InputMode>,
-        tick_for_onemsr: i32,
-        tick_for_beat: i32,
-        _resend: Option<bool>,
-    ) {
+    fn set_recombined(&mut self, _input_mode: Option<InputMode>, _resend: Option<bool>) {
         let (whole_tick, do_loop, rcmb) =
-            recombine_to_internal_format_pedal(&self.raw, tick_for_onemsr, tick_for_beat);
+            recombine_to_internal_format_pedal(&self.raw, self.meter.tick_for_onemsr);
         self.pdl = rcmb;
         self.do_loop = do_loop;
         self.whole_tick = whole_tick;
@@ -886,6 +859,8 @@ impl DataStock for PedalDataStock {
                 ana: Vec::new(),
                 vari: PhraseAs::default(),
                 auftakt: 0,
+                // whole_tick を小節数に直すのに使う
+                msr_tick: self.meter.tick_for_onemsr as i16,
             },
         )
     }

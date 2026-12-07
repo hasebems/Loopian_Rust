@@ -32,13 +32,13 @@ pub fn complement_pedal(input_text: String) -> Vec<String> {
     println!(">>>complement_pedal: empty!");
     Vec::new()
 }
+/// 小節・拍のまま、記号ごとにイベントにする。拍数は鳴らすときの拍子で決まるので、ここでは拍数で切らず、
+/// 同じ状態が続く記号も省かない。鳴らすときに、拍子に入らない拍の記号を捨て、状態が変わるものだけを出す
+/// （記号を捨ててから展開したのと同じになる）。whole_tick は、tick_for_onemsr で数えた長さ
 pub fn recombine_to_internal_format_pedal(
     raw: &[String],
     tick_for_onemsr: i32,
-    tick_for_beat: i32,
 ) -> (i32, bool, Vec<PhrEvt>) {
-    let max_beat = (tick_for_onemsr / tick_for_beat) as i16;
-    let mut pedal_1st = PedalPos::NoEvt;
     let mut result = Vec::new();
     //do_loop
     let mut do_loop = true;
@@ -54,25 +54,16 @@ pub fn recombine_to_internal_format_pedal(
         if trimmed.is_empty() {
             continue;
         }
-        let (pdl_evt, pedal_last) = pedal_in_one_msr(trimmed, max_beat, i as i16, pedal_1st);
-        result.extend(pdl_evt);
-        pedal_1st = pedal_last;
+        result.extend(pedal_in_one_msr(trimmed, i as i16));
     }
     (raw_vec.len() as i32 * tick_for_onemsr, do_loop, result)
 }
-fn pedal_in_one_msr(
-    segment: &str,
-    max_beat: i16,
-    msr: i16,
-    pedal_position: PedalPos, // 前の小節の最後の状態
-) -> (Vec<PhrEvt>, PedalPos) {
+fn pedal_in_one_msr(segment: &str, msr: i16) -> Vec<PhrEvt> {
     #[cfg(feature = "verbose")]
     println!("Analyzing pedal segment: {}", segment);
     let mut result = Vec::new();
-    let mut position_before = pedal_position;
     let mut beat = 0;
 
-    // segment を解析して PhrEvt に変換し、result に追加する処理を実装
     for c in segment.chars() {
         let position = match c {
             '_' => PedalPos::Full,
@@ -80,59 +71,26 @@ fn pedal_in_one_msr(
             '*' => PedalPos::Off,
             ',' => {
                 // 拍間で瞬間的に離す
-                push_pedal_event(
-                    &mut result,
-                    msr,
-                    if beat > 0 { beat - 1 } else { 0 },
-                    false,
-                    PedalPos::Off,
-                    position_before,
-                );
-                position_before = PedalPos::Off;
+                push_pedal_event(&mut result, msr, (beat - 1).max(0), false, PedalPos::Off);
                 continue;
             }
             ';' => {
                 // 拍間で瞬間的にハーフにする
-                push_pedal_event(
-                    &mut result,
-                    msr,
-                    if beat > 0 { beat - 1 } else { 0 },
-                    false,
-                    PedalPos::Half,
-                    position_before,
-                );
-                position_before = PedalPos::Half;
+                push_pedal_event(&mut result, msr, (beat - 1).max(0), false, PedalPos::Half);
                 continue;
             }
             _ => continue, // 無視する文字
         };
-        if position != position_before {
-            push_pedal_event(&mut result, msr, beat, true, position, position_before);
-            position_before = position;
-        }
+        push_pedal_event(&mut result, msr, beat, true, position);
         beat += 1;
-        if beat >= max_beat {
-            break;
-        }
     }
 
-    // 小節の最後の処理
-    let pedal_on_return = if segment.ends_with('!') {
-        position_before
-    } else {
-        if position_before != PedalPos::Off {
-            push_pedal_event(
-                &mut result,
-                msr,
-                max_beat - 1,
-                false,
-                PedalPos::Off,
-                position_before,
-            );
-        }
-        PedalPos::Off
-    };
-    (result, pedal_on_return)
+    // `!` で終わらない小節は、最後の拍の終わりで離す。最後の拍がどこかは、鳴らすときの拍子で決まる。
+    // `!` で終わる小節は、そのときの状態のまま次の小節へ続ける
+    if !segment.ends_with('!') {
+        push_pedal_event(&mut result, msr, PEDAL_MSR_END, false, PedalPos::Off);
+    }
+    result
 }
 fn push_pedal_event(
     result: &mut Vec<PhrEvt>,
@@ -140,15 +98,13 @@ fn push_pedal_event(
     beat: i16,
     front: bool,
     position: PedalPos,
-    _position_before: PedalPos,
 ) {
     #[cfg(feature = "verbose")]
     println!(
-        "Pedal change at msr {}, beat {}{}: {:?} -> {:?}",
+        "Pedal at msr {}, beat {}{}: {:?}",
         msr,
         beat,
         if front { "(f)" } else { "(r)" },
-        _position_before,
         position
     );
     result.push(PhrEvt::Damper(PedalEvt {

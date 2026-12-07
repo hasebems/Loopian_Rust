@@ -547,8 +547,8 @@ fn rejected_auftakt_keeps_previous_phrase() {
     );
     // 何も送らない
     assert!(rxmsg.try_recv().is_err());
-    // 拍子を変えると全フレーズが送り直される。前のフレーズが残っている
-    cmd.put_and_get_responce("set.meter(3/4)");
+    // オクターブを変えると入力パートのフレーズが送り直される。前のフレーズが残っている
+    cmd.put_and_get_responce("set.oct(+1)");
     let mut found = false;
     while let Ok(msg) = rxmsg.try_recv() {
         if let Phr(_, dt) = msg
@@ -568,9 +568,25 @@ fn rejected_auftakt_keeps_previous_phrase() {
 }
 
 #[test]
-fn auftakt_out_of_measure_after_meter_change() {
-    // 拍子を変えて弱起が 1 小節に収まらなくなったら、弱起なしとして送り直す。
-    // 拍子を戻すと、また弱起として送る
+fn meter_change_sends_only_meter() {
+    // set.meter は SetMeter を送るだけで、入力済みのデータを送り直さない
+    use crate::common::lpnlib::ElpsMsg::*;
+    let (txmsg, rxmsg) = std::sync::mpsc::channel();
+    let mut cmd = crate::cmd::cmdparse::LoopianCmd::new(txmsg);
+    cmd.put_and_get_responce("[d,r,m,f/s,l,t,d]");
+    cmd.put_and_get_responce("@1=[s,l,t,d]");
+    cmd.put_and_get_responce("{C/C/X@1/C}");
+    cmd.put_and_get_responce("D.[____/-*-*]");
+    while rxmsg.try_recv().is_ok() {}
+    cmd.put_and_get_responce("set.meter(3/4)");
+    let msgs: Vec<_> = std::iter::from_fn(|| rxmsg.try_recv().ok()).collect();
+    assert_eq!(msgs.len(), 1, "{msgs:?}");
+    assert!(matches!(msgs[0], SetMeter([3, 4])));
+}
+
+#[test]
+fn data_keeps_input_meter() {
+    // 入力したときの拍子で読み、あとで拍子を変えても、送り直すときはその拍子のまま
     use crate::common::lpnlib::{ElpsMsg::*, *};
     let (txmsg, rxmsg) = std::sync::mpsc::channel();
     let mut cmd = crate::cmd::cmdparse::LoopianCmd::new(txmsg);
@@ -581,33 +597,36 @@ fn auftakt_out_of_measure_after_meter_change() {
             if let Phr(_, dt) = msg
                 && dt.vari == PhraseAs::Normal
             {
-                ret = Some((dt.whole_tick, dt.auftakt, dt.evts));
+                ret = Some((dt.whole_tick, dt.auftakt, dt.msr_tick, dt.evts.len()));
             }
         }
-        ret.unwrap()
+        ret
     };
-    let plain_34 = {
-        let (txmsg, rxmsg) = std::sync::mpsc::channel();
-        let mut c = crate::cmd::cmdparse::LoopianCmd::new(txmsg);
-        c.put_and_get_responce("set.meter(3/4)");
-        c.put_and_get_responce("[d,r,m]");
-        let mut ret = None;
-        while let Ok(msg) = rxmsg.try_recv() {
-            if let Phr(_, dt) = msg {
-                ret = Some((dt.whole_tick, dt.auftakt, dt.evts));
-            }
+    let a4_44 = sent(&mut cmd, "[A4:d,r,m]").unwrap();
+    assert_eq!((a4_44.1, a4_44.2), (4, 1920));
+    // 拍子を変えても送らない
+    assert_eq!(sent(&mut cmd, "set.meter(3/4)"), None);
+    // オクターブを変えて送り直すときも、4/4 で読んだまま（弱起も残る）
+    assert_eq!(sent(&mut cmd, "set.oct(+1)"), Some(a4_44));
+    // 新しく入力したものは 3/4 で読む
+    let p34 = sent(&mut cmd, "[d,r,m]").unwrap();
+    assert_eq!((p34.0, p34.2), (1440, 1440));
+    // 3/4 では A4 は収まらない
+    assert_eq!(
+        cmd.put_and_get_responce("[A4:d,r,m]").unwrap().0,
+        "Auftakt beat is out of the measure!".to_string()
+    );
+    // ペダルも入力したときの拍子で数える
+    cmd.put_and_get_responce("D.[____/-*-*]");
+    let mut pedal = None;
+    while let Ok(msg) = rxmsg.try_recv() {
+        if let Phr(p, dt) = msg
+            && p as usize == DAMPER_PART
+        {
+            pedal = Some((dt.whole_tick, dt.msr_tick));
         }
-        ret.unwrap()
-    };
-
-    let a4_44 = sent(&mut cmd, "[A4:d,r,m]");
-    assert_eq!(a4_44.1, 4);
-    // 3/4 では A4 は収まらない → `[d,r,m]` と同じものを送る
-    assert_eq!(sent(&mut cmd, "set.meter(3/4)"), plain_34);
-    // 4/4 に戻すと、元の弱起
-    assert_eq!(sent(&mut cmd, "set.meter(4/4)"), a4_44);
-    // 収まる拍子では弱起のまま
-    assert_eq!(sent(&mut cmd, "set.meter(5/4)").1, 4);
+    }
+    assert_eq!(pedal, Some((2880, 1440)));
 }
 
 /// 入力を一つ渡し、返答と、送られた最後のフレーズ（whole_tick, do_loop, nobar, 最後の音の dur）を返す

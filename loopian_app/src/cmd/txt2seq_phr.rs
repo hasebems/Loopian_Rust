@@ -11,20 +11,6 @@ use crate::common::txt_common::*;
 //          complement_phrase
 //*******************************************************************
 pub fn complement_phrase(input_text: Vec<String>, cluster_word: &str) -> Box<PhraseComplemented> {
-    complement_phrase_inner(input_text, cluster_word, false)
-}
-/// 弱起 `An:` を書かなかったものとして補完する（弱起が拍子の 1 小節に収まらないときに使う）
-pub fn complement_phrase_ignoring_auftakt(
-    input_text: Vec<String>,
-    cluster_word: &str,
-) -> Box<PhraseComplemented> {
-    complement_phrase_inner(input_text, cluster_word, true)
-}
-fn complement_phrase_inner(
-    input_text: Vec<String>,
-    cluster_word: &str,
-    ignore_auftakt: bool,
-) -> Box<PhraseComplemented> {
     let mut pc = Box::new(PhraseComplemented::new());
 
     // 1. 分割済みメッセージから [] 内と関数チェーンを抽出
@@ -32,7 +18,7 @@ fn complement_phrase_inner(
 
     // 2. 音符情報はさらに : で分割、auftaktの展開、装飾音符の分離
     let ntdiv = split_by(':', pc.note_str.clone());
-    pc.divide_atrb(ntdiv.clone(), ignore_auftakt);
+    pc.divide_atrb(ntdiv.clone());
 
     // 3. <> の検出と、囲まれた要素へのコマンド追加と cluster の展開
     pc.divide_arrow_bracket();
@@ -118,7 +104,7 @@ impl PhraseComplemented {
         self.exp_str.clear();
         self.divide_notemod_and_musicex(exp_vec);
     }
-    fn divide_atrb(&mut self, mut ntdiv: Vec<String>, ignore_auftakt: bool) {
+    fn divide_atrb(&mut self, mut ntdiv: Vec<String>) {
         let dnum = ntdiv.len();
         let mut nt = "".to_string();
         let mut ntatrb = vec!["".to_string()];
@@ -132,7 +118,7 @@ impl PhraseComplemented {
 
         // Attribute の調査
         for a in ntatrb.iter() {
-            if a.contains('A') && !ignore_auftakt {
+            if a.contains('A') {
                 let beat = a.chars().nth(1).unwrap_or('0').to_digit(10).unwrap_or(0);
                 #[cfg(feature = "verbose")]
                 println!("Auftakt Start Beat: {beat}");
