@@ -399,7 +399,7 @@ impl TickGen {
     fn covert_to_elastic_tick(&self, raw_tick_inmsr: f64) -> i32 {
         if self.elastic_param.depth > 0.0 {
             match self.elastic_param.els_type {
-                1 => self.barrade_tick(raw_tick_inmsr),
+                1 => self.ballade_tick(raw_tick_inmsr),
                 // swing は 1拍が4分音符の拍子（x/4）のときだけ効く
                 2 if self.tick_for_beat == DEFAULT_TICK_FOR_QUARTER => {
                     self.swing_tick(raw_tick_inmsr)
@@ -411,7 +411,7 @@ impl TickGen {
         }
     }
     /// (0,0), (0.5,0.5), (1,1) を通る３次関数で、depth に応じて1/4の点が下に移動する関数
-    fn barrade_tick(&self, raw_tick_inmsr: f64) -> i32 {
+    fn ballade_tick(&self, raw_tick_inmsr: f64) -> i32 {
         let x = raw_tick_inmsr / self.tick_for_onemsr as f64;
         let coef = 2.0 * self.elastic_param.depth / 3.0;
         let y = x - coef * x * (x - 0.5) * (x - 1.0);
