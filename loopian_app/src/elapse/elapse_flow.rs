@@ -320,8 +320,9 @@ impl Elapse for Flow {
         (self.next, false)
     }
     /// User による start/play 時にコールされる
-    fn start(&mut self, _at: AbsTick) {
+    fn start(&mut self, at: AbsTick) {
         self.during_play = true;
+        self.next = NextTick::At(at);
     }
     /// User による stop 時にコールされる
     fn stop(&mut self, _estk: &mut ElapseStack) {

@@ -111,8 +111,6 @@ pub struct PedalLoop {
     id: ElapseId,
     priority: u32,
     during_play: bool,
-    start_flag: bool,
-    restart: bool, // start で呼ばれ、次の process で origin を置き直す
 
     // Pedal Message を受けた場合
     damper_msg: Vec<PedalEvt>,
@@ -149,8 +147,6 @@ impl PedalLoop {
             },
             priority: PRI_PHR_LOOP,
             during_play: false,
-            start_flag: false,
-            restart: false,
             damper_msg,
             tick_for_onemsr: 0,
             tick_for_onebeat: 0,
@@ -285,12 +281,12 @@ impl Elapse for PedalLoop {
         // 次に呼ばれる時点を返す
         (self.next, false)
     }
-    fn start(&mut self, at: AbsTick) {
+    fn start(&mut self, _at: AbsTick) {
         // User による start/play 時にコールされる
-        self.during_play = true;
-        self.start_flag = true;
-        self.restart = true;
-        self.next = NextTick::At(at);
+        // stop で消えるので、ここに来るのは fermata 明けの resume だけ。
+        // PedalPart が鳴らし始める小節の頭から新しいループを始めるので、このループは終える
+        self.next = NextTick::Finished;
+        self.destroy = true;
     }
     fn stop(&mut self, _estk: &mut ElapseStack) {
         // User による stop 時にコールされる
@@ -308,11 +304,6 @@ impl Elapse for PedalLoop {
             (self.tick_for_onemsr, self.tick_for_onebeat) = estk.tg().get_beat_tick();
             self.origin = estk.tg().meter_map().msr_top(crnt_.msr);
         }
-        if self.restart {
-            // start された小節から数え直す（start は小節頭で呼ばれ、最初の process はその小節）
-            self.origin = estk.tg().meter_map().msr_top(crnt_.msr);
-            self.restart = false;
-        }
         self.play_damper_msg(crnt_, estk);
     }
     fn rcv_sp(&mut self, _msg: ElapseMsg, _msg_data: u8) {}
@@ -329,7 +320,8 @@ pub struct PedalPart {
     id: ElapseId,
     priority: u32,
     during_play: bool,
-    start_flag: bool,
+    start_flag: bool,     // start 直後（開始ののりしろの間）の process で何もしない
+    begin_at_start: bool, // 鳴らし始める小節の頭で、ループを始める
     pedal_type: PedalType,
     position: i16,
     pedal_msg: Option<PhrData>,
@@ -360,6 +352,7 @@ impl PedalPart {
             priority: PRI_DMPR,
             during_play: false,
             start_flag: false,
+            begin_at_start: false,
             pedal_type,
             position: 127,
             pedal_msg: None,
@@ -572,11 +565,23 @@ impl Elapse for PedalPart {
         self.next = NextTick::At(AbsTick::new(0));
     }
     fn process(&mut self, crnt_: &CrntTick, estk: &mut ElapseStack) {
+        let next_msr_top = estk.tg().meter_map().next_msr_top(crnt_.tick);
+        if self.start_flag {
+            // start 直後は、鳴らし始める小節の前（開始ののりしろの間）なので何もしない
+            self.start_flag = false;
+            self.begin_at_start = true;
+            self.next = NextTick::At(next_msr_top);
+            return;
+        }
+        let begin_at_start = std::mem::take(&mut self.begin_at_start);
         if let Some(pmsg) = &self.pedal_msg {
             if self.loop_whole_tick != 0 {
                 self.elapsed_tick += crnt_.tick_for_onemsr;
             }
-            if self.elapsed_tick >= self.loop_whole_tick && crnt_.msr >= 1 || self.sync {
+            if self.elapsed_tick >= self.loop_whole_tick && crnt_.msr >= 1
+                || self.sync
+                || begin_at_start
+            {
                 // Loop 開始
                 let pmsg_clone = pmsg.clone();
                 self.begin_new_loop(crnt_, estk, &pmsg_clone);
@@ -592,7 +597,7 @@ impl Elapse for PedalPart {
             self.gen_damper_events_in_msr(crnt_, estk);
         }
         // 次の小節の先頭をセット
-        self.next = NextTick::At(estk.tg().meter_map().next_msr_top(crnt_.tick));
+        self.next = NextTick::At(next_msr_top);
     }
     fn rcv_sp(&mut self, _msg: ElapseMsg, _msg_data: u8) {}
     fn destroy_me(&self) -> bool {

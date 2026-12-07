@@ -21,10 +21,18 @@ pub const LOOP_MARGIN: i32 = 480;
 //*******************************************************************
 //          Phrase Stock
 //*******************************************************************
-/// のりしろを足したフレーズと、データの頭から本体の開始までの tick 数
+/// のりしろを足したフレーズと、データの頭から本体の開始までの tick 数（lead）
 struct PhrStock {
     phr: PhrData,
-    lead: i32, // のりしろ + 弱起の長さ
+    /// lead: 本体の開始（小節頭）より前に、instance を始める tick 数。
+    /// = のりしろ（LOOP_MARGIN = 480）+ 弱起の長さ。データの tick 0 は、本体の開始の lead 前にあたる。
+    /// 4/4 なら、弱起なし 480、`A4:` 960、`A3:` 1440、`A2:` 1920（弱起の拍の制限で、1 小節を超えない）。
+    /// 使うところ:
+    /// - instance の開始（origin）= 本体の開始 − lead（`PhrLoopWrapper::new`）
+    /// - 次のループ・小節指定・Variation を決めて instance を作る時点 = その本体の開始 − lead
+    ///   （`loop_decision`, `reserved_decision`）
+    /// - 再生開始ののりしろ = 全パートの lead の最大（`start_lead` → `ElapseStack::start`）
+    lead: i32,
 }
 impl PhrStock {
     fn empty() -> Self {
@@ -76,7 +84,6 @@ struct PhrLoopWrapper {
     body_msr: i32,       // 本体の最初の小節番号（表示用）
     loop_msrs: i32,      // 本体の小節数（表示用）
     whole_tick: i32,
-    auftakt: i16,  // !0: auftaktあり
     do_loop: bool, // true: Phrase Loop, false: Phrase
     decided: bool, // 次のループで何を鳴らすかを決めた
     phrase: Rc<RefCell<PhraseLoop>>,
@@ -121,7 +128,6 @@ impl PhrLoopWrapper {
             body_msr,
             loop_msrs,
             whole_tick: stock.phr.whole_tick as i32,
-            auftakt: stock.phr.auftakt,
             do_loop: stock.phr.do_loop,
             decided: period == 0, // 周期のないものは繰り返さない
             phrase,
@@ -345,12 +351,15 @@ impl PhrLoopManager {
             0
         }
     }
-    pub fn auftakt(&self) -> i16 {
-        if let Some(phr) = self.crnt_phr() {
-            phr.auftakt
-        } else {
-            0
-        }
+    /// 再生を始めるときに、鳴らし始める小節の頭より前に要る tick 数（このパートの lead の最大）
+    /// 最初にどのフレーズ（Normal・小節指定・Variation）を鳴らすかは start のあとで決まるので、すべての最大をとる
+    pub fn start_lead(&self) -> i32 {
+        self.phr_stock
+            .iter()
+            .filter(|st| st.phr.whole_tick != 0)
+            .map(|st| st.lead)
+            .max()
+            .unwrap_or(LOOP_MARGIN)
     }
     pub fn set_keynote_stock(&mut self, knt: u8) {
         self.keynote_stock = Some(knt);

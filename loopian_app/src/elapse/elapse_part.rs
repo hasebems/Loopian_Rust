@@ -143,15 +143,10 @@ impl Part {
             chord_name,
         }
     }
-    pub fn get_start_beat(&self) -> Option<i32> {
-        let auf = self.pm.auftakt();
-        if auf != 0 {
-            // auftakt がある場合
-            Some(auf as i32)
-        } else {
-            // auftakt がない場合
-            None
-        }
+    /// 再生を始めるときに、鳴らし始める小節の頭より前に要る tick 数（フレーズがなければ LOOP_MARGIN）
+    /// このパートのフレーズの lead（のりしろ + 弱起の長さ。`PhrStock` を参照）の最大
+    pub fn start_lead(&self) -> i32 {
+        self.pm.start_lead()
     }
     /// Composition の Variation 番号（0: なし）
     fn check_variation(&mut self, crnt_: &CrntTick) -> usize {
@@ -178,12 +173,11 @@ impl Elapse for Part {
         }
         (NextTick::At(next), false)
     }
-    /// User による start/play 時にコールされる at:開始小節の頭
+    /// User による start/play 時にコールされる at: 鳴らし始める小節の頭 − 開始ののりしろ
     fn start(&mut self, at: AbsTick) {
         self.during_play = true;
         self.start_flag = true;
         self.next_msr_top = at;
-        self.cm.start();
         self.pm.start();
     }
     /// User による stop 時にコールされる
@@ -204,7 +198,12 @@ impl Elapse for Part {
             sync_flag: self.sync_next_msr_flag,
         };
         if self.start_flag || crnt_.tick >= self.next_msr_top {
-            // 小節先頭
+            // 小節先頭。start 直後は、鳴らし始める小節の前（開始ののりしろの間）
+            let body_next = estk.tg().meter_map().next_msr_top(crnt_.tick);
+            if self.start_flag {
+                let start_msr = estk.tg().meter_map().to_msr_tick(body_next).0;
+                self.cm.start(start_msr);
+            }
             self.cm.msrtop(crnt_, estk, pbp);
             let vari_num = if self.start_flag {
                 // Start 直後
@@ -214,7 +213,6 @@ impl Elapse for Part {
                 future.msr += 1; // 次の小節の頭
                 self.check_variation(&future)
             };
-            let body_next = estk.tg().meter_map().next_msr_top(crnt_.tick);
             self.pm.msrtop(crnt_, estk, pbp, vari_num, body_next);
             if !self.start_flag {
                 self.sync_next_msr_flag = false;

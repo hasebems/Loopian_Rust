@@ -77,6 +77,7 @@ pub struct TickGen {
     tick_from_base: f64,  // base_tick からの経過 tick 数（elastic 適用前）
     crnt_tick: AbsTick,   // 現在の絶対 tick（elastic 適用後）
     crnt_msr: i32,        // start からの小節数（最初の小節からイベントを出すため、-1初期化)
+    start_top: AbsTick,   // 鳴らし始める小節の頭（start で決める。その前は開始ののりしろ）
     crnt_tick_inmsr: i32, // 現在の小節内の tick 数
     crnt_time: Instant,   // 現在の時刻
     bpm_rate: f64,        // bpm 変化率 (1.0=変化なし、0.5=1/2、2.0=2倍)
@@ -120,6 +121,7 @@ impl TickGen {
                 depth: 0.0,
             },
             crnt_msr: -1,
+            start_top: AbsTick::new(0),
             crnt_tick_inmsr: 0,
             crnt_time: Instant::now(),
             rit_pending: false,
@@ -200,8 +202,9 @@ impl TickGen {
         self.elastic_param.els_type = els_type;
         self.elastic_param.depth = (depth as f64 / 10.0).clamp(0.0, 1.0);
     }
-    //pub fn calc_tick(&mut self)
-    pub fn start(&mut self, time: Instant, bpm: i16, resume: bool) {
+    /// 再生を始める。鳴らし始める小節 S の頭の margin tick 前から時刻を進める
+    /// S は、play は 1、resume は止めた小節（0 小節目なら 1）。margin は 1 小節までに収める
+    pub fn start(&mut self, time: Instant, bpm: i16, resume: bool, margin: i32) {
         let release_fermata = resume && self.during_fermata;
         self.during_rit = false;
         self.during_fermata = false;
@@ -211,20 +214,41 @@ impl TickGen {
         self.bpm_stock = bpm;
         self.fermata_tps = 0;
         self.fermata_tick_inmsr = 0;
-        let start_msr = if resume { self.crnt_msr } else { 0 };
+        let start_msr = if resume {
+            // 開始ののりしろの間に止めたときは、そのとき鳴らし始めるはずだった小節
+            let stop_msr = self.crnt_msr.max(self.start_msr());
+            stop_msr.max(1)
+        } else {
+            1
+        };
         // 予約されていた拍子変更は、ここで反映する（resume でも、再開した小節から新しい拍子）
         let latest = self.meter_map.latest_meter();
         self.meter_map.reset(latest);
         if latest != self.meter {
             self.change_beat_event(latest);
         }
-        self.base_tick = self.meter_map.msr_top(start_msr);
+        self.start_top = self.meter_map.msr_top(start_msr);
+        let prev_top = self.meter_map.msr_top(start_msr - 1);
+        self.base_tick = self.start_top + (-margin.clamp(0, self.start_top - prev_top));
         self.tick_from_base = 0.0;
+        self.crnt_tick = self.base_tick; // 最初の gen_tick までの間も、のりしろの間とする
         // fermata の間持っていた続きの rit. は、再開した小節の頭から始める
         if release_fermata && let Some(nr) = self.next_rit.take() {
             let start_mt = self.msr_top_tick(start_msr);
             self.reserve_rit(start_mt, nr);
         }
+    }
+    /// start で決めた、時刻を進め始める tick（鳴らし始める小節の頭 − 開始ののりしろ）
+    pub fn start_tick(&self) -> AbsTick {
+        self.base_tick
+    }
+    /// 開始ののりしろの間か（鳴らし始める小節の頭の前）
+    pub fn in_start_margin(&self) -> bool {
+        self.crnt_tick < self.start_top
+    }
+    /// 鳴らし始める小節
+    pub fn start_msr(&self) -> i32 {
+        self.meter_map.to_msr_tick(self.start_top).0
     }
     /// 再生を止めたときに呼ぶ。rit. は準備中・続きの予約も含めてすべてクリアする
     pub fn stop(&mut self) {

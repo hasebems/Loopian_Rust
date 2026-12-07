@@ -75,7 +75,14 @@ impl Pair {
         match op {
             Op::Start(bpm) | Op::Resume(bpm) => {
                 let resume = matches!(op, Op::Resume(_));
-                self.new.start(time, bpm, resume);
+                // 前の TickGen は、play は 0 小節目の頭、resume は止めた小節の頭から進める。
+                // 同じ点から進めるよう、play は 1 小節、resume は 0 を開始ののりしろにする
+                let margin = if resume {
+                    0
+                } else {
+                    self.new.get_beat_tick().0
+                };
+                self.new.start(time, bpm, resume, margin);
                 self.old.start(time, bpm, resume);
                 self.during_play = true;
                 // start で予約されていた拍子変更が反映され、目盛りはその拍子 1 つで作り直される
@@ -674,4 +681,55 @@ fn swing_keeps_tick_monotonic_at_msr_top() {
         }
         assert!(p.msrtop_count >= 4);
     }
+}
+
+#[test]
+fn start_margin() {
+    // ステップ 5.2: 鳴らし始める小節 S の頭の「開始ののりしろ」前から時刻を進める。
+    // 4/4・120 BPM で 1 拍（480 tick）は 0.5 秒
+    let t0 = Instant::now();
+    let ms = |m: u64| t0 + Duration::from_millis(m);
+    let mut tg = TickGen::new(RitType::Sigmoid);
+
+    // play: S = 1。0 小節目の 1440 tick から進み、0.5 秒後に 1 小節目の頭
+    tg.start(t0, 120, false, 480);
+    assert_eq!(tg.start_tick(), AbsTick::new(1440));
+    assert_eq!(tg.start_msr(), 1);
+    tg.gen_tick(ms(1));
+    let c = tg.get_crnt_tick();
+    assert_eq!((c.msr, c.tick_in_msr), (0, 1441));
+    assert!(tg.in_start_margin());
+    tg.gen_tick(ms(499));
+    assert!(tg.in_start_margin());
+    let (new_msr, _, _) = tg.gen_tick(ms(501));
+    let c = tg.get_crnt_tick();
+    assert_eq!((c.msr, c.tick_in_msr), (1, 1));
+    assert!(new_msr);
+    assert!(!tg.in_start_margin());
+
+    // 2 小節目の途中で止めて resume: S = 2。のりしろが 1 小節を超えても、1 小節に収める
+    tg.gen_tick(ms(2_700));
+    assert_eq!(tg.get_crnt_tick().msr, 2);
+    tg.stop();
+    tg.start(ms(3_000), 120, true, 2400);
+    assert_eq!(tg.start_msr(), 2);
+    assert_eq!(tg.start_tick(), AbsTick::new(1920));
+    tg.gen_tick(ms(3_001));
+    assert_eq!(tg.get_crnt_tick().msr, 1);
+    assert!(tg.in_start_margin());
+
+    // のりしろの間に止めて resume すると、同じ小節から鳴らし始める
+    tg.stop();
+    tg.start(ms(4_000), 120, true, 960);
+    assert_eq!(tg.start_msr(), 2);
+    assert_eq!(tg.start_tick(), AbsTick::new(3840 - 960));
+
+    // 0 小節目で止めて resume すると、play と同じく 1 小節目から
+    let mut tg = TickGen::new(RitType::Sigmoid);
+    tg.start(t0, 120, false, 1920);
+    tg.gen_tick(ms(100));
+    assert_eq!(tg.get_crnt_tick().msr, 0);
+    tg.stop();
+    tg.start(ms(200), 120, true, 480);
+    assert_eq!(tg.start_msr(), 1);
 }

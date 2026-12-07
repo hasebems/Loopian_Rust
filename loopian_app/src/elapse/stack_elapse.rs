@@ -21,6 +21,7 @@ use super::elapse_queue::ElapseQueue;
 use super::tickgen::{CrntTick, RitType, TickGen};
 use crate::common::lpnlib::{ElpsMsg::*, *};
 use crate::elapse_loop::elapse_loop_phr::PhraseLoop;
+use crate::elapse_loop::phr_loop_mng::LOOP_MARGIN;
 use crate::midi::midirx::MidiRxThread;
 use crate::midi::miditx::MidiTx;
 
@@ -312,7 +313,12 @@ impl ElapseStack {
         let mut beattop_ev: bool = false;
         if self.during_play {
             //  再生中ならば、現在の tick を更新
-            let (msrtop, beattop, beatnum) = self.tg.gen_tick(self.crnt_time);
+            let (mut msrtop, mut beattop, beatnum) = self.tg.gen_tick(self.crnt_time);
+            if self.tg.in_start_margin() {
+                // 開始ののりしろの間は、小節頭・拍頭の処理をしない（最初の小節頭は、鳴らし始める小節の頭）
+                msrtop = false;
+                beattop = false;
+            }
             beattop_ev = beattop;
             crnt_ = self.tg.get_crnt_tick();
             self.last_crnt_tick = crnt_;
@@ -585,31 +591,28 @@ impl ElapseStack {
             return;
         }
 
-        // すべての Part の開始beatを調べる
-        let mut first_beat = FULL;
-        self.piano_part.iter_mut().for_each(|x| {
-            if let Some(auf) = x.borrow().get_start_beat()
-                && auf < first_beat
-            {
-                first_beat = auf;
-            }
-        });
+        // 開始ののりしろ: 全パートのフレーズの lead（のりしろ 480 + 弱起の長さ）の最大
+        // （フレーズがなければ 480）。これだけ鳴らし始める小節の頭より前から時刻を進めるので、
+        // play・resume から最初の音（弱起があれば弱起の頭）までは、いつも 480 tick になる
+        let margin = self
+            .piano_part
+            .iter()
+            .chain(self.violin_part.iter())
+            .map(|x| x.borrow().start_lead())
+            .max()
+            .unwrap_or(LOOP_MARGIN);
 
         self.during_play = true;
-        self.tg.start(self.crnt_time, self.bpm_stock, resume);
-        let start_msr = if resume {
-            self.tg.get_crnt_tick().msr
-        } else {
-            0
-        };
-        let at = self.tg.meter_map().msr_top(start_msr);
+        self.tg
+            .start(self.crnt_time, self.bpm_stock, resume, margin);
+        let at = self.tg.start_tick();
         for slot in self.elapse_vec.iter() {
             slot.elps.borrow_mut().start(at);
         }
         self.reschedule_all();
         self.send_msg_to_rx(ElpsMsg::Ctrl(MsgCtrl::Start));
         #[cfg(feature = "verbose")]
-        println!("<Start Playing! in stack_elapse> M:{}", start_msr);
+        println!("<Start Playing! in stack_elapse> M:{}", self.tg.start_msr());
     }
     fn panic(&mut self) {
         self.midi_out(0xb0, 0x78, 0x00);
@@ -894,8 +897,12 @@ impl ElapseStack {
             self.send_msg_to_ui(UiMsg::Meter(beat.0, beat.1));
             // bpm
             self.send_msg_to_ui(UiMsg::BpmUi(self.get_bpm(), self.tg.get_bpm_rate()));
-            // tick
-            let (m, b, t, _c) = self.tg.get_tick();
+            // tick（開始ののりしろの間は、鳴らし始める小節の 1 拍目のまま）
+            let (m, b, t, _c) = if self.during_play && self.tg.in_start_margin() {
+                (self.tg.start_msr(), 1, 0, 0)
+            } else {
+                self.tg.get_tick()
+            };
             self.send_msg_to_ui(UiMsg::TickUi(self.during_play, m, b, t));
             // part
             let crnt_ = self.tg.get_crnt_tick();
