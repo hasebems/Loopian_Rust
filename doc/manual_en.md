@@ -78,6 +78,9 @@ This document explains all features of Loopian.
 - part: Multiple independent sets of Loop playback are possible for phrase/composition. A set of phrase and composition is called a part.
 - note value: The length of a note
 - reference note value: If you specify a note value once, subsequent notes will inherit that value until another is specified. This is called the reference note value.
+- measure: In command formats, which measure (a position) is written as `msr(M)`, and how many measures (a length) as `bar(N)`. The line dividing measures is called a bar line.
+    - Position: `set.msr(M)`, `@msr(M)=`, `!msr(M)`
+    - Length: `rit.bar(N)`, `graph.auto(bar,..)`
 
 <img src="./image/design_part.png" width="80%">
 
@@ -124,6 +127,8 @@ This document explains all features of Loopian.
     - `key:N`: Displays the current key.
     - `R2 ---`: Shows each part's playback position (position within the loop / total measures in the loop) and chord information.
         - If the position within the loop is `-1`, it indicates that a new Phrase is queued.
+        - The total measures in the loop include the rest until the next measure start after the phrase has finished.
+        - For a `nobar()` phrase, the total is not shown; only the position within the loop is shown.
 - Any graphic pattern can be displayed in the background, and you can change this pattern.
 
 ### Exiting
@@ -172,6 +177,9 @@ This document explains all features of Loopian.
 
 - `set.bpm(100)`: Set BPM (tempo) to 100
 - `set.meter(4/4)`: Set time signature to 4/4
+    - The time signature does not change in the middle of a rit. Whether `set.meter` is entered during a rit., or `rit.bar(N)` is entered right after a time signature change is reserved, the time signature changes from the measure where the rit. ends
+    - `set.meter` entered during a fermata takes effect when playback is stopped and started again
+    - If playback is stopped before the change takes effect, the new time signature applies from the measure where playback next starts (or resumes)
 - `set.key(C4)`: Set key to C4
     - For Loopian, key represents the pitch when `[d]` (do) is specified
     - Default value is C4 (midi note number=60)
@@ -188,6 +196,7 @@ This document explains all features of Loopian.
 - `[note].fn1().fn2()`: Phrase input format
 - *note*: Input scale degree, note value expression, and volume information for each note
     - Notes written here are played in loop
+    - If you enter a phrase that is as long as or longer than the current one during playback, playback switches to the same position in the new phrase's loop right after the input. Notes already sounding keep sounding
 - *fn*: Functions (note modulation functions, musical expression functions)
     - Functions are optional
     - Multiple functions can be appended, connected by `.`
@@ -222,8 +231,9 @@ This document explains all features of Loopian.
 
 - Note connections and symbols
     - `x`: Rest
-    - `,`: Note separator. Content exceeding one measure is discarded. Consecutive separators are treated as omitted rests
-    - `|` or `/`: Measure separator. Consecutive separators are treated as omitted rests
+    - `,`: Note separator. Consecutive separators are treated as omitted rests
+        - If a note overflows the measure, it is cut at the bar line (notes that do not fit are discarded), and the warning `Set Phrase! Warning: notes overflow the measure!` is shown. The phrase is still accepted
+    - `|` or `/`: Measure separator (bar line). Consecutive separators are treated as omitted rests
     - `dms`: Simultaneous playback (write notes consecutively)
         - Write pitches in order from lowest to highest
         - `[d+d]`: Do and the Do one octave above (when specifying relative octave)
@@ -256,7 +266,11 @@ This document explains all features of Loopian.
 - `[An:.....]`: At the beginning, writing A and any beat number allows you to write a phrase that starts from that beat as an anacrusis.
 - `[A3:d,r/m,f,s,t/d]`: Rest for two beats, then the phrase starts from the third beat
 - The anacrusis measure overlaps with the last measure of the previous phrase
-- **<Note!>** For the phrase that plays after an anacrusis phrase, entering it only once the last measure has begun will trigger the anacrusis phrase again, too late for it to take effect. Therefore, enter it in an earlier measure, or add `//` to the anacrusis phrase so it does not repeat
+- Rests are counted in quarter notes, so n can only be a value whose anacrusis fits in one measure
+    - `A2`-`A4` in 4/4, `A2`-`A3` in 3/4 and 6/8, and only `A2` in 3/8
+    - If n does not fit, `Auftakt beat is out of the measure!` is shown and the input is ignored (the phrase being played stays)
+    - `A1` and `A0` are treated as a phrase without anacrusis
+- **<Note!>** For the phrase that plays after an anacrusis phrase, if you enter it after the anacrusis part has started in the last measure, part of the anacrusis will already have sounded. Therefore, enter it before the anacrusis part starts, or add `//` to the anacrusis phrase so it does not repeat
 
 ### Note Volume and Articulation Specification
 - `d^`: Adding `^` after a scale degree increases volume. Multiple can be added
@@ -281,6 +295,12 @@ This document explains all features of Loopian.
     - `stacc(50)`: Halve note value (adjustable from 1-100)
     - `legato(120)`: Increase note value by 20% (adjustable from 100-200)
     - `para()`: Specify parallel during chord conversion (same as parallel for all phrases)
+    - `nobar()`: Do not divide the phrase by bar lines; the length of the notes as written becomes the phrase length, and the phrase starts right after the previous phrase (itself or a Variation) has finished (without it, it starts at the start of the next measure)
+        - Bar lines (`/`, `|`) are used only to mark a tie at the start of a measure (`/_`). Notes are not cut at bar lines
+        - The first time, it starts at the start of the measure after the input or play. `sync` returns it to its beginning at the start of the next measure
+        - Cannot be used with anacrusis (`An:`). Cannot be added to a Variation (`@n=`) or `@msr(M)=` (`nobar() can't be used for variation!` is shown and the input is ignored)
+        - The part display shows only the position within the loop
+        - A phrase with `nobar()` does not need to be divided by bar lines
     - `asMin()` or `as(VI)`: When parallel is specified, treat Phrase as VI scale and move in parallel based on difference from VI
 
 ## Composition Specification
@@ -410,7 +430,7 @@ This document explains all features of Loopian.
     - y: pattern direction, where u means ascending, d descending, ux cross ascending (pitch moves up-down-up), and dx cross descending (down-up-down).
     - z: lowest note position (-6 to 7, default: 0).
 - You can append the same trailing functions as normal Phrase notation.
-- In principle, Dynamic Pattern does not span across barlines.
+- Dynamic Pattern does not span across bar lines. If a pattern starts in the middle of a measure and the rest of the measure is shorter than the pattern's duration, the pattern is cut off at the end of the measure.
 
 ### Part Specification Notation
 - For both Phrase and Composition, you can input to parts different from the prompt part by specifying at the beginning
@@ -500,7 +520,6 @@ This document explains all features of Loopian.
     - First, write `!blk(a,T)` in the file (`a` is the block name and `T` is the substitution variable), then write `T` in later lines where replacement should occur
     - For example, when you issue `!blk(a,R1)`, `T` in block `a` is replaced with `R1`
 - `!msr(n)`: After entering this, running the `resume` command starts playback from the line that begins with `!msr(n)`
-    - Empty playback starts one measure earlier
     - Under some conditions, such as files written assuming Loop playback, accurate playback from a middle measure is not guaranteed
 - `!clear` (or `!c`) clears all content loaded from the file
 
@@ -527,7 +546,13 @@ This document explains all features of Loopian.
         - `rit.poco.bar(2)`
         - `rit.poco.bar(2).bpm(100)`
         - N in bar(N) can be any number
+    - If you enter rit. during a rit. or a fermata, it continues as another rit. from the measure where the current rit. ends, starting at the tempo reached there
+        - Only one continuation can be reserved; the one entered later remains
+        - After a fermata, it starts from the resumed measure
+    - A rit. entered during `rit.fine` is ignored
+    - If you re-enter a `rit.fine` that has not started yet as a rit. without fine, the fine is also canceled
 - `sync`: Synchronize the part's Phrase and Composition at the beginning of the next measure
+    - It also works when the input part is a Violin part (`V1`, `V2`)
     - `sync.right`: Right hand parts (right1/2)
     - `sync.left`: Left hand parts (left1/2)
     - `sync.all`: All parts
@@ -561,6 +586,7 @@ This document explains all features of Loopian.
 - `set.midi_input_ch(ch)`: Allow FLOW MIDI Input Ch to use channels other than 12/13ch.
 - `set.elasticity(type, depth)`: Set tempo fluctuation within one measure.
     - type: choose fluctuation type (0:none, 1:Ballad, 2:Swing)
+        - Swing works only in x/4 time. In other time signatures it is automatically disabled, and it works again when the time signature returns to x/4
     - depth: set strength of the selected type in range 0..10
 
 ### More Detailed Control of Damper Pedal
@@ -570,11 +596,14 @@ This document explains all features of Loopian.
     - `_`: press (pedal down)
     - `-`: half (half‑pedal)
     - `*`: release (pedal up)
-- `[____/-*-*]`: Within a bar, write as many symbols as the number of beats.
+- `[____/-*-*]`: Within a measure, write as many symbols as the number of beats.
     - `[__/_*/*____]`: If fewer than the number of beats, the last symbol continues; if there are extra symbols, they are ignored.
-- `[_/*/_]`: If there is only one symbol between barlines, that state continues for one bar.
+- `[_/*/_]`: If there is only one symbol between bar lines, that state continues for one measure.
 - A `,` between beats causes a momentary release. `;` makes a momentary half‑pedal between beats.
-- `!/`: To keep the pedal depressed across a barline, put `!` before `/`.
+- `!/`: To keep the pedal depressed across a bar line, put `!` before `/`.
+    - In a measure that does not end with `!`, the pedal is always released at the end of the last beat.
+- When the time signature changes, the loop does not stop, and each measure is read in the new time signature.
+    - Symbols for beats that no longer fit are dropped; for missing beats, the last symbol continues.
 - Even if `X``O` are specified in Composition, explicit pedal control takes precedence.
 - Priority: `DAMPER.[]` > `.dmp(off)` > `{X/O}`
 
@@ -608,8 +637,8 @@ This document explains all features of Loopian.
     - `graph.spring`: Pattern where springs and weights are arranged side by side, with the weights swinging in time with the music
 - `graph.list`: Display a numbered list of the patterns above
 - `graph.ptn(N)`: Change to the pattern specified by number `N` shown in `graph.list`
-- `graph.auto(bar,ptn)`: Automatically change patterns when bars change
-    - `bar`: number of bars between changes, `ptn`: pattern ID sequence connected by hyphens such as `1-2-3`
+- `graph.auto(bar,ptn)`: Automatically change patterns when measures change
+    - `bar`: number of measures between changes, `ptn`: pattern ID sequence connected by hyphens such as `1-2-3`
     - If `bar` is `0`, auto mode is disabled
 - Pressing shift + space changes Text display status in 4 stages as follows. After 4 returns to 1.
     - 1: Normal display. Graphic displays as layer behind text.
