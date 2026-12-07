@@ -470,10 +470,18 @@ pub enum PhraseAs {
     Variation(usize), // 1..9:variation
     Measure(usize),   // 1..:measure number
 }
+/// フレーズが鳴り終わったあと、次のループをいつ始めるか
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoopMode {
+    Once, // 繰り返さない（`//`）。Normal とペダルだけ
+    #[default]
+    Msr, // 既定。次のループは、鳴り終わったあとの最初の小節頭から
+    NoBar, // nobar()。次のループは、鳴り終わった直後から。フレーズだけ
+}
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
 pub struct PhrData {
     pub whole_tick: i16,
-    pub do_loop: bool,
+    pub loop_mode: LoopMode,
     pub evts: Vec<PhrEvt>,
     pub ana: Vec<AnaEvt>,
     pub vari: PhraseAs,
@@ -483,7 +491,7 @@ impl PhrData {
     pub fn empty() -> Self {
         Self {
             whole_tick: 0,
-            do_loop: true,
+            loop_mode: LoopMode::Msr,
             evts: Vec::new(),
             ana: Vec::new(),
             vari: PhraseAs::Normal,

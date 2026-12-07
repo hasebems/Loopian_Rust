@@ -84,7 +84,7 @@ struct PhrLoopWrapper {
     body_msr: i32,       // 本体の最初の小節番号（表示用）
     loop_msrs: i32,      // 本体の小節数（表示用）
     whole_tick: i32,
-    do_loop: bool, // true: Phrase Loop, false: Phrase
+    loop_mode: LoopMode,
     decided: bool, // 次のループで何を鳴らすかを決めた
     phrase: Rc<RefCell<PhraseLoop>>,
 }
@@ -128,7 +128,7 @@ impl PhrLoopWrapper {
             body_msr,
             loop_msrs,
             whole_tick: stock.phr.whole_tick as i32,
-            do_loop: stock.phr.do_loop,
+            loop_mode: stock.phr.loop_mode,
             decided: period == 0, // 周期のないものは繰り返さない
             phrase,
         }
@@ -245,7 +245,7 @@ impl PhrLoopManager {
             {
                 let Some(w) = self.last_gen_mut() else { break };
                 w.decided = true;
-                let (body, do_loop) = (w.body_end, w.do_loop);
+                let (body, loop_mode) = (w.body_end, w.loop_mode);
                 if self.phr_idx != 0 {
                     // Variation の終わり
                     self.phr_idx = 0; // 0: Normal
@@ -254,7 +254,7 @@ impl PhrLoopManager {
                     // new_phrase の場合
                     self.new_phrase = false;
                     self.gen_instance(body, estk, pbp);
-                } else if do_loop {
+                } else if loop_mode != LoopMode::Once {
                     // Loop 指定の場合
                     self.gen_instance(body, estk, pbp);
                 }

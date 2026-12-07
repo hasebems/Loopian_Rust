@@ -297,6 +297,19 @@ impl SeqDataStock {
             Err(PhraseCmdError::InvalidAuftakt)
         }
     }
+    /// 入力したフレーズで、小節からはみ出した音があるか（警告を出すために使う）
+    /// nobar() を付けたものと、繰り返さないフレーズ（`//`）は対象にしない
+    /// はみ出しは音価だけで決まるので、パートの音域・入力モードによらない
+    pub fn overflows_msr(&self, input_text: &[String]) -> bool {
+        let cmpl = complement_phrase(input_text.to_vec(), &self.cluster_memory);
+        let rcmb = recombine_to_internal_format(
+            &cmpl,
+            self.input_mode,
+            DEFAULT_NOTE_NUMBER as i32,
+            self.tick_for_onemsr,
+        );
+        rcmb.overflow && rcmb.loop_mode != LoopMode::Once
+    }
     /// `@n=[...]` で確定した生テキストを、part 非依存の共有ストアへ格納する。
     /// この時点では、どのパートの pdt にも complement/recombine は行わず、
     /// elapse への送信も行わない([]+ が閉じただけの状態)。
@@ -554,7 +567,7 @@ pub struct PhraseDataStock {
     auftakt: i16, // elapse に送る弱起の拍（0: なし）
     phr: Vec<PhrEvt>,
     ana: Vec<AnaEvt>,
-    do_loop: bool,
+    loop_mode: LoopMode,
     whole_tick: i32,
     send_enable: bool,
 }
@@ -568,7 +581,7 @@ impl PhraseDataStock {
             auftakt: 0,
             phr: Vec::new(),
             ana: Vec::new(),
-            do_loop: true,
+            loop_mode: LoopMode::Msr,
             whole_tick: 0,
             send_enable: true,
         }
@@ -670,22 +683,22 @@ impl DataStock for PhraseDataStock {
         // 3.recombined data
         let cmpl = self.cmpl_for(tick_for_onemsr);
         let auftakt = cmpl.note_attribute[0].unwrap_or(0);
-        let (whole_tick, do_loop, rcmb) = recombine_to_internal_format(
+        let rcmb = recombine_to_internal_format(
             cmpl,
             input_mode.unwrap_or(InputMode::Closer),
             self.base_note,
             tick_for_onemsr,
         );
-        if resend.unwrap_or(true) && !do_loop {
+        if resend.unwrap_or(true) && rcmb.loop_mode == LoopMode::Once {
             // do_loop が false の場合は、再生しない
             #[cfg(feature = "verbose")]
             println!("do_loop is false, not updating phrase data.");
             self.send_enable = false;
             return;
         }
-        self.phr = rcmb;
-        self.do_loop = do_loop;
-        self.whole_tick = whole_tick;
+        self.phr = rcmb.evts;
+        self.loop_mode = rcmb.loop_mode;
+        self.whole_tick = rcmb.whole_tick;
         self.auftakt = auftakt;
 
         // 4.analysed data
@@ -694,19 +707,24 @@ impl DataStock for PhraseDataStock {
         {
             println!("final_phrase: {:?}", self.phr);
             println!(
-                "whole_tick: {:?} do_loop: {:?}",
-                self.whole_tick, self.do_loop
+                "whole_tick: {:?} loop_mode: {:?}",
+                self.whole_tick, self.loop_mode
             );
             println!("analyse: {:?}", self.ana);
         }
     }
     fn get_final(&self, part: i16, vari: Option<PhraseAs>) -> ElpsMsg {
-        let do_loop = vari == Some(PhraseAs::Normal) && self.do_loop;
+        // variation・@msr(M)= は鳴り終わったら Normal に戻るので、Once にはしない
+        let loop_mode = match (vari.as_ref(), self.loop_mode) {
+            (Some(PhraseAs::Normal), mode) => mode,
+            (_, LoopMode::Once) => LoopMode::Msr,
+            (_, mode) => mode,
+        };
         ElpsMsg::Phr(
             part,
             PhrData {
                 whole_tick: self.whole_tick as i16,
-                do_loop,
+                loop_mode,
                 evts: self.phr.clone(),
                 ana: self.ana.clone(),
                 vari: match vari {
@@ -839,7 +857,12 @@ impl DataStock for PedalDataStock {
             part,
             PhrData {
                 whole_tick: self.whole_tick as i16,
-                do_loop: self.do_loop,
+                // ペダルは小節・拍で読むので、NoBar はない
+                loop_mode: if self.do_loop {
+                    LoopMode::Msr
+                } else {
+                    LoopMode::Once
+                },
                 evts: self.pdl.clone(),
                 ana: Vec::new(),
                 vari: PhraseAs::default(),

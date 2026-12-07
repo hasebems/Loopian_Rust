@@ -159,6 +159,11 @@ impl PhraseComplemented {
             None => true,
         }
     }
+    /// nobar() が付いているか。繰り返さないフレーズ（`//`）には効かない
+    pub fn nobar(&self) -> bool {
+        self.music_exp.iter().any(|exp| exp == "nobar()")
+            && !self.note_info.iter().any(|nt| nt == "LPEND")
+    }
     /// Note Modulation Function と Music Expression Function を分離する
     fn divide_notemod_and_musicex(&mut self, nev: Vec<String>) {
         let mut nm: Vec<String> = Vec::new();
@@ -357,13 +362,21 @@ impl PhraseComplemented {
 //*******************************************************************
 ///          recombine_to_internal_format
 //*******************************************************************
+/// recombine_to_internal_format の結果
+pub struct RecombinedPhr {
+    pub whole_tick: i32,
+    pub loop_mode: LoopMode,
+    /// 小節からはみ出して、切った音・捨てた音があったか（nobar() のときは常に false）
+    pub overflow: bool,
+    pub evts: Vec<PhrEvt>,
+}
 pub fn recombine_to_internal_format(
     pc: &PhraseComplemented,
     imd: InputMode,
     base_note: i32,
     tick_for_onemsr: i32,
-) -> (i32, bool, Vec<PhrEvt>) {
-    let mut pr = PhraseRecombined::new(tick_for_onemsr, base_note);
+) -> RecombinedPhr {
+    let mut pr = PhraseRecombined::new(tick_for_onemsr, base_note, pc.nobar());
     let mut crnt_tick: i32 = 0;
     let mut mes_top: bool = false;
     let mut do_loop = true;
@@ -375,8 +388,10 @@ pub fn recombine_to_internal_format(
         }
         let nt = nt_val.unwrap();
         if nt == "|" {
-            // 小節線
-            crnt_tick = pr.update_crnt_tick();
+            // 小節線。nobar() のときは小節の区切りとしては使わず、小節冒頭のタイの目印にだけ使う
+            if !pr.nobar {
+                crnt_tick = pr.update_crnt_tick();
+            }
             mes_top = true;
             continue;
         }
@@ -396,10 +411,15 @@ pub fn recombine_to_internal_format(
             pr.last_nt = 0; // closed の判断用の前Noteの値をクリアする -> 繰り返し最初の音のオクターブが最初と同じになる
         } else if txt2seq_dp::available_for_dp(&note_text) {
             // Dynamic Pattern
-            let ca_ev = txt2seq_dp::treat_dyn_ptn(&mut pr, note_text.clone(), base_note, crnt_tick);
+            let mut ca_ev =
+                txt2seq_dp::treat_dyn_ptn(&mut pr, note_text.clone(), base_note, crnt_tick);
             if pr.is_less_than_whole_tick(crnt_tick) {
-                crnt_tick += ca_ev.dur() as i32;
+                let dur = pr.limit_dur(ca_ev.dur() as i32, crnt_tick, true);
+                ca_ev.set_dur(dur as i16);
+                crnt_tick += dur;
                 pr.rcmb.push(ca_ev);
+            } else {
+                pr.overflow = true;
             }
         } else {
             // Note 処理
@@ -409,11 +429,17 @@ pub fn recombine_to_internal_format(
                 note_amp: diff_amp,
                 ..Default::default()
             };
+            // 休符と、小節冒頭でないタイ（何も鳴らさない）は、はみ出しても警告しない
+            let sounds = notes.iter().any(|nt| match nt {
+                NoteNum::Rest => false,
+                NoteNum::NoNote => mes_top,
+                _ => true,
+            });
             if pr.is_less_than_whole_tick(crnt_tick) {
                 // add to recombined data (NO_NOTE 含む(タイの時に使用))
                 let prm = AddNoteParam {
                     mes_top,
-                    dur: get_note_dur(note_dur, pr.whole_msr_tick(), crnt_tick),
+                    dur: pr.limit_dur(note_dur, crnt_tick, sounds),
                     amp,
                     trns,
                     others,
@@ -425,12 +451,25 @@ pub fn recombine_to_internal_format(
                 };
                 pr.add_note(crnt_tick, new_notes, prm, accia_val);
                 crnt_tick += note_dur;
+            } else if sounds {
+                pr.overflow = true;
             }
         }
         mes_top = false;
     }
 
-    (pr.adjust_crnt_tick(crnt_tick), do_loop, pr.rcmb)
+    RecombinedPhr {
+        whole_tick: pr.adjust_crnt_tick(crnt_tick),
+        loop_mode: if !do_loop {
+            LoopMode::Once
+        } else if pr.nobar {
+            LoopMode::NoBar
+        } else {
+            LoopMode::Msr
+        },
+        overflow: pr.overflow,
+        evts: pr.rcmb,
+    }
 }
 
 //*******************************************************************
@@ -464,10 +503,14 @@ pub struct PhraseRecombined {
     pub whole_msr_tick: i32,
     tick_for_onemsr: i32,
     base_note: i32,
+    /// nobar(): 小節線で区切らず、音を並べた長さをそのままフレーズの長さにする
+    nobar: bool,
+    /// 小節からはみ出して、切った音・捨てた音があったか
+    overflow: bool,
 }
 impl PhraseRecombined {
     const ACCIACCATURA_LENGTH: i16 = 60;
-    fn new(tick_for_onemsr: i32, base_note: i32) -> Self {
+    fn new(tick_for_onemsr: i32, base_note: i32, nobar: bool) -> Self {
         PhraseRecombined {
             rcmb: Vec::new(),
             last_nt: 0,
@@ -477,6 +520,8 @@ impl PhraseRecombined {
             whole_msr_tick: tick_for_onemsr,
             tick_for_onemsr,
             base_note,
+            nobar,
+            overflow: false,
         }
     }
     fn get_and_inc_read_ptr(&mut self) -> usize {
@@ -489,21 +534,38 @@ impl PhraseRecombined {
         self.whole_msr_tick = self.tick_for_onemsr * self.new_msr(); // 次の小節頭
         crnt_tick
     }
-    fn whole_msr_tick(&self) -> i32 {
-        self.whole_msr_tick
-    }
+    /// 小節の残りの tick。音価を書かない o や Dynamic Pattern の長さに使う
+    /// nobar() のときは、フレーズの頭から今の拍子で数えた小節の残り
     pub fn rest_tick(&self, crnt_tick: i32) -> i32 {
-        self.whole_msr_tick - crnt_tick
+        if self.nobar {
+            self.tick_for_onemsr - crnt_tick % self.tick_for_onemsr
+        } else {
+            self.whole_msr_tick - crnt_tick
+        }
     }
     fn is_less_than_whole_tick(&self, crnt_tick: i32) -> bool {
-        crnt_tick < self.whole_msr_tick
+        self.nobar || crnt_tick < self.whole_msr_tick
     }
-    fn adjust_crnt_tick(&self, crnt_tick: i32) -> i32 {
-        if crnt_tick < self.whole_msr_tick {
-            // 小節線を超えていれば、次の小節の頭までをwhole_tickとする
-            self.whole_msr_tick
+    /// 小節線を超える音価を、小節線で切る。鳴る音を切ったら overflow を立てる
+    /// nobar() のときは切らない
+    fn limit_dur(&mut self, dur: i32, crnt_tick: i32, sounds: bool) -> i32 {
+        let rest = self.whole_msr_tick - crnt_tick;
+        if self.nobar || dur <= rest {
+            dur
         } else {
+            if sounds {
+                self.overflow = true;
+            }
+            rest
+        }
+    }
+    /// フレーズの長さ。ふつうは最後の小節の終わりまで（音がはみ出しても足さない）
+    /// nobar() のときは、最後の音の終わりまで
+    fn adjust_crnt_tick(&self, crnt_tick: i32) -> i32 {
+        if self.nobar {
             crnt_tick
+        } else {
+            self.whole_msr_tick
         }
     }
     fn new_msr(&mut self) -> i32 {
@@ -926,13 +988,6 @@ pub fn extrude_diff_vel(nt: String) -> (String, i16) {
         };
     }
     (ntext, diff_amp)
-}
-fn get_note_dur(ndur: i32, whole_msr_tick: i32, crnt_tick: i32) -> i32 {
-    let mut note_dur = ndur;
-    if whole_msr_tick - crnt_tick < note_dur {
-        note_dur = whole_msr_tick - crnt_tick; // 小節線を超えたら、音価をそこでリミット
-    }
-    note_dur
 }
 fn mv_cp_notes(mut notes: Vec<NoteNum>, note_mod: &[String]) -> Vec<NoteNum> {
     for nm in note_mod.iter() {

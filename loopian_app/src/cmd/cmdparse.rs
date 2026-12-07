@@ -42,6 +42,10 @@ pub enum CmdError {
 
 pub type CmdResult = Result<CmdReply, CmdError>;
 
+/// nobar() を付けずに入力したフレーズで、音が小節からはみ出したときの警告
+/// フレーズは、はみ出した音を小節線で切って受け付ける
+const OVERFLOW_WARNING: &str = "Warning: notes overflow the measure!";
+
 pub fn cmd_error_to_text(error: &CmdError) -> String {
     match error {
         CmdError::InvalidInput => "Invalid input.".to_string(),
@@ -601,15 +605,23 @@ impl LoopianCmd {
             }
             PendingResult::Mismatch => Err(CmdError::Phrase(PhraseCmdError::PendingMismatch)),
             PendingResult::Resolved(PhraseDest::Part(parts, vari), combined) => {
-                for part in parts {
+                for &part in &parts {
                     self.apply_resolved_phrase(part, vari.clone(), combined.clone())?;
                 }
-                Ok("Set Phrase!".to_string())
+                // ペダルのパートは小節・拍で読むので、はみ出しを確かめない
+                let is_phrase_part =
+                    |p: &usize| *p < MAX_KBD_PART || (VIOLIN1..=VIOLIN2).contains(p);
+                if parts.iter().any(is_phrase_part) && self.dtstk.overflows_msr(&combined) {
+                    Ok(format!("Set Phrase! {}", OVERFLOW_WARNING))
+                } else {
+                    Ok("Set Phrase!".to_string())
+                }
             }
             PendingResult::Resolved(PhraseDest::CommonVariation(n), combined) => {
                 self.dtstk
                     .check_auftakt(&combined)
                     .map_err(CmdError::Phrase)?;
+                let overflow = self.dtstk.overflows_msr(&combined);
                 self.dtstk.set_common_variation(n, combined);
                 // @n=[...] が変更されたので、既に {X@n} でこの Variation を
                 // 参照済みのパートがあれば、そのパートへ再送する。
@@ -619,7 +631,11 @@ impl LoopianCmd {
                             .send_phrase_to_elapse(part, PhraseAs::Variation(n), &self.dtstk);
                     }
                 }
-                Ok("Set Variation Phrase!".to_string())
+                if overflow {
+                    Ok(format!("Set Variation Phrase! {}", OVERFLOW_WARNING))
+                } else {
+                    Ok("Set Variation Phrase!".to_string())
+                }
             }
         }
     }
