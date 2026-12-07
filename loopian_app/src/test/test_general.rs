@@ -590,7 +590,7 @@ fn data_keeps_input_meter() {
     use crate::common::lpnlib::{ElpsMsg::*, *};
     let (txmsg, rxmsg) = std::sync::mpsc::channel();
     let mut cmd = crate::cmd::cmdparse::LoopianCmd::new(txmsg);
-    let mut sent = |cmd: &mut crate::cmd::cmdparse::LoopianCmd, input: &str| {
+    let sent = |cmd: &mut crate::cmd::cmdparse::LoopianCmd, input: &str| {
         cmd.put_and_get_responce(input);
         let mut ret = None;
         while let Ok(msg) = rxmsg.try_recv() {
@@ -632,7 +632,7 @@ fn data_keeps_input_meter() {
 /// 入力を一つ渡し、返答と、送られた最後のフレーズ（whole_tick, do_loop, nobar, 最後の音の dur）を返す
 #[cfg(test)]
 fn input_phrase(input: &str) -> (String, Option<(i16, bool, bool, i16)>) {
-    use crate::common::lpnlib::{ElpsMsg::*, *};
+    use crate::common::lpnlib::ElpsMsg::*;
     let (txmsg, rxmsg) = std::sync::mpsc::channel();
     let mut cmd = crate::cmd::cmdparse::LoopianCmd::new(txmsg);
     let reply = cmd.put_and_get_responce(input).unwrap().0;

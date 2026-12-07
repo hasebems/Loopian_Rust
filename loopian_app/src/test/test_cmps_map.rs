@@ -26,12 +26,12 @@ impl RefMap {
         let mut last_chord = None;
         let max_len = evts.len();
         for (i, chd_m_map) in chord_map.iter_mut().enumerate() {
-            for j in 0..beat {
+            for (j, cell) in chd_m_map.iter_mut().enumerate() {
                 let crnt_tick = (i * tick_for_onemsr + j * tick_for_onebeat) as i16;
                 if crnt_idx < max_len && evts[crnt_idx].tick() <= crnt_tick {
                     loop {
                         if let CmpEvt::Chord(cd) = &evts[crnt_idx] {
-                            chd_m_map[j] = Some((cd.clone(), true));
+                            *cell = Some((cd.clone(), true));
                             last_chord = Some(cd.clone());
                         }
                         crnt_idx += 1;
@@ -40,7 +40,7 @@ impl RefMap {
                         }
                     }
                 } else if let Some(ref evt) = last_chord {
-                    chd_m_map[j] = Some((evt.clone(), false));
+                    *cell = Some((evt.clone(), false));
                 }
             }
         }
