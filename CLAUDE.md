@@ -83,3 +83,8 @@ Cargo workspace（edition 2024）。
 - `settings.toml` などの設定ファイルの変更はユーザー自身の作業であることが多い。依頼がない限りコミットに含めない
 - 配布物は `../Loopian_Release` フォルダ（git 管理外。手順は `howto_release.md`）で作る。`assets/` を変えたらリリース時に反映が必要
 - フォントなど同梱物はライセンスを確認する（現在は OFL のみ。`assets/fonts/OFL-*.txt`）
+- 「小節」の用語:
+    - 概念の名前は measure。文章・ファイル名・英語マニュアルでは measure と書く
+    - コードの識別子では略して msr（`tick_for_onemsr`、`crnt_msr` など）。measure をそのまま書いた既存の名前（`NewMeasure`、`MAX_MEASURE` など）は残してよいが、新しく書くときは msr にする
+    - bar は、小節線（`cross_barline`、`nobar()`）と、何小節ぶんか（長さ。`rit_bar`、`NextNBar`）にだけ使う
+    - ユーザーが打つ書式も同じで、`msr(M)` は何小節目か（位置。`set.msr`、`@msr`、`!msr`）、`bar(N)` は何小節ぶんか（長さ。`rit.bar`、`graph.auto(bar,..)`）
