@@ -19,6 +19,10 @@ pub enum PhraseCmdError {
     InvalidPhrase,
     /// 弱起 `An:` の n が、1 小節の中に収まらない
     InvalidAuftakt,
+    /// 弱起 `An:` と nobar() を一緒に使った（nobar() は小節線で区切らないので、弱起の小節が決まらない）
+    AuftaktWithNobar,
+    /// variation・`@msr(M)=` に nobar() を付けた（これらは小節頭で始まるので、nobar() は選べない）
+    NobarForVariation,
     /// 保留中の []+ バッファと異なる、明示的な宛先(Part./@n=/@msr()=)を
     /// 伴う「閉じ」入力が来た場合のエラー。保留中バッファは破棄しない。
     PendingMismatch,
@@ -265,6 +269,9 @@ impl SeqDataStock {
             let ptnum = ptnum(part);
             // 弱起が今の拍子の 1 小節に収まらなければ、入力を受け付けず、前のフレーズを残す
             self.check_auftakt(&normalized_vec)?;
+            if vari != PhraseAs::Normal {
+                self.check_vari_nobar(&normalized_vec)?;
+            }
             self.pdt[ptnum][num].set_raw_vec(normalized_vec, Some(&self.cluster_memory));
             self.pdt[ptnum][num].set_recombined(
                 Some(self.input_mode),
@@ -288,10 +295,22 @@ impl SeqDataStock {
         }
         Err(PhraseCmdError::InvalidPart)
     }
-    /// 弱起 `An:` が今の拍子の 1 小節の中に収まるかを確かめる（入力を格納する前に使う）
+    /// variation・`@msr(M)=` の入力に nobar() が付いていないかを確かめる（入力を格納する前に使う）
+    /// nobar() は、そのフレーズがどこから始まれるかを決めるもので、小節頭で始まる variation には選べない
+    pub fn check_vari_nobar(&self, input_text: &[String]) -> Result<(), PhraseCmdError> {
+        let cmpl = complement_phrase(input_text.to_vec(), &self.cluster_memory);
+        if cmpl.music_exp.iter().any(|exp| exp == "nobar()") {
+            Err(PhraseCmdError::NobarForVariation)
+        } else {
+            Ok(())
+        }
+    }
+    /// 弱起 `An:` が今の拍子の 1 小節の中に収まるか、nobar() と一緒に使っていないかを確かめる（入力を格納する前に使う）
     pub fn check_auftakt(&self, input_text: &[String]) -> Result<(), PhraseCmdError> {
         let cmpl = complement_phrase(input_text.to_vec(), &self.cluster_memory);
-        if cmpl.auftakt_fits(self.tick_for_onemsr) {
+        if cmpl.note_attribute[0].is_some() && cmpl.nobar() {
+            Err(PhraseCmdError::AuftaktWithNobar)
+        } else if cmpl.auftakt_fits(self.tick_for_onemsr) {
             Ok(())
         } else {
             Err(PhraseCmdError::InvalidAuftakt)
@@ -308,7 +327,7 @@ impl SeqDataStock {
             DEFAULT_NOTE_NUMBER as i32,
             self.tick_for_onemsr,
         );
-        rcmb.overflow && rcmb.loop_mode != LoopMode::Once
+        rcmb.overflow && rcmb.do_loop
     }
     /// `@n=[...]` で確定した生テキストを、part 非依存の共有ストアへ格納する。
     /// この時点では、どのパートの pdt にも complement/recombine は行わず、
@@ -567,7 +586,8 @@ pub struct PhraseDataStock {
     auftakt: i16, // elapse に送る弱起の拍（0: なし）
     phr: Vec<PhrEvt>,
     ana: Vec<AnaEvt>,
-    loop_mode: LoopMode,
+    do_loop: bool,
+    nobar: bool,
     whole_tick: i32,
     send_enable: bool,
 }
@@ -581,7 +601,8 @@ impl PhraseDataStock {
             auftakt: 0,
             phr: Vec::new(),
             ana: Vec::new(),
-            loop_mode: LoopMode::Msr,
+            do_loop: true,
+            nobar: false,
             whole_tick: 0,
             send_enable: true,
         }
@@ -689,7 +710,7 @@ impl DataStock for PhraseDataStock {
             self.base_note,
             tick_for_onemsr,
         );
-        if resend.unwrap_or(true) && rcmb.loop_mode == LoopMode::Once {
+        if resend.unwrap_or(true) && !rcmb.do_loop {
             // do_loop が false の場合は、再生しない
             #[cfg(feature = "verbose")]
             println!("do_loop is false, not updating phrase data.");
@@ -697,7 +718,8 @@ impl DataStock for PhraseDataStock {
             return;
         }
         self.phr = rcmb.evts;
-        self.loop_mode = rcmb.loop_mode;
+        self.do_loop = rcmb.do_loop;
+        self.nobar = rcmb.nobar;
         self.whole_tick = rcmb.whole_tick;
         self.auftakt = auftakt;
 
@@ -707,24 +729,24 @@ impl DataStock for PhraseDataStock {
         {
             println!("final_phrase: {:?}", self.phr);
             println!(
-                "whole_tick: {:?} loop_mode: {:?}",
-                self.whole_tick, self.loop_mode
+                "whole_tick: {:?} do_loop: {:?} nobar: {:?}",
+                self.whole_tick, self.do_loop, self.nobar
             );
             println!("analyse: {:?}", self.ana);
         }
     }
     fn get_final(&self, part: i16, vari: Option<PhraseAs>) -> ElpsMsg {
-        // variation・@msr(M)= は鳴り終わったら Normal に戻るので、Once にはしない
-        let loop_mode = match (vari.as_ref(), self.loop_mode) {
-            (Some(PhraseAs::Normal), mode) => mode,
-            (_, LoopMode::Once) => LoopMode::Msr,
-            (_, mode) => mode,
-        };
+        // variation・@msr(M)= は鳴り終わったら Normal に戻り、自分には戻らない。
+        // また小節頭で始まるので、nobar() は選べない（cmd が入力を受け付けない）
+        let normal = vari == Some(PhraseAs::Normal);
+        let do_loop = normal && self.do_loop;
+        let nobar = normal && self.nobar;
         ElpsMsg::Phr(
             part,
             PhrData {
                 whole_tick: self.whole_tick as i16,
-                loop_mode,
+                do_loop,
+                nobar,
                 evts: self.phr.clone(),
                 ana: self.ana.clone(),
                 vari: match vari {
@@ -857,12 +879,9 @@ impl DataStock for PedalDataStock {
             part,
             PhrData {
                 whole_tick: self.whole_tick as i16,
-                // ペダルは小節・拍で読むので、NoBar はない
-                loop_mode: if self.do_loop {
-                    LoopMode::Msr
-                } else {
-                    LoopMode::Once
-                },
+                do_loop: self.do_loop,
+                // ペダルは小節・拍で読むので、nobar() はない
+                nobar: false,
                 evts: self.pdl.clone(),
                 ana: Vec::new(),
                 vari: PhraseAs::default(),

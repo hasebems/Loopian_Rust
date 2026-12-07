@@ -59,6 +59,12 @@ pub fn cmd_error_to_text(error: &CmdError) -> String {
         CmdError::Phrase(PhraseCmdError::InvalidAuftakt) => {
             "Auftakt beat is out of the measure!".to_string()
         }
+        CmdError::Phrase(PhraseCmdError::AuftaktWithNobar) => {
+            "Auftakt can't be used with nobar()!".to_string()
+        }
+        CmdError::Phrase(PhraseCmdError::NobarForVariation) => {
+            "nobar() can't be used for variation!".to_string()
+        }
         CmdError::Phrase(_) => "what?".to_string(),
         CmdError::Composition(_) => "what?".to_string(),
     }
@@ -620,6 +626,9 @@ impl LoopianCmd {
             PendingResult::Resolved(PhraseDest::CommonVariation(n), combined) => {
                 self.dtstk
                     .check_auftakt(&combined)
+                    .map_err(CmdError::Phrase)?;
+                self.dtstk
+                    .check_vari_nobar(&combined)
                     .map_err(CmdError::Phrase)?;
                 let overflow = self.dtstk.overflows_msr(&combined);
                 self.dtstk.set_common_variation(n, combined);

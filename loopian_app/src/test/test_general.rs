@@ -610,9 +610,9 @@ fn auftakt_out_of_measure_after_meter_change() {
     assert_eq!(sent(&mut cmd, "set.meter(5/4)").1, 4);
 }
 
-/// 入力を一つ渡し、返答と、送られた最後のフレーズ（whole_tick, loop_mode, 最後の音の dur）を返す
+/// 入力を一つ渡し、返答と、送られた最後のフレーズ（whole_tick, do_loop, nobar, 最後の音の dur）を返す
 #[cfg(test)]
-fn input_phrase(input: &str) -> (String, Option<(i16, crate::common::lpnlib::LoopMode, i16)>) {
+fn input_phrase(input: &str) -> (String, Option<(i16, bool, bool, i16)>) {
     use crate::common::lpnlib::{ElpsMsg::*, *};
     let (txmsg, rxmsg) = std::sync::mpsc::channel();
     let mut cmd = crate::cmd::cmdparse::LoopianCmd::new(txmsg);
@@ -621,30 +621,29 @@ fn input_phrase(input: &str) -> (String, Option<(i16, crate::common::lpnlib::Loo
     while let Ok(msg) = rxmsg.try_recv() {
         if let Phr(_, dt) = msg {
             let last_dur = dt.evts.last().map_or(0, |ev| ev.dur());
-            phr = Some((dt.whole_tick, dt.loop_mode, last_dur));
+            phr = Some((dt.whole_tick, dt.do_loop, dt.nobar, last_dur));
         }
     }
     (reply, phr)
 }
 #[test]
 fn phrase_overflow_warning() {
-    use crate::common::lpnlib::LoopMode;
     const SET: &str = "Set Phrase!";
     const WARN: &str = "Set Phrase! Warning: notes overflow the measure!";
     // 最後の音が小節からはみ出す: 音は小節線で切り、長さは小節の倍数（4 章の ①）
     assert_eq!(
         input_phrase("[d,r,m,f/s,l,t,hd]"),
-        (WARN.to_string(), Some((3840, LoopMode::Msr, 480)))
+        (WARN.to_string(), Some((3840, true, false, 480)))
     );
     // 収まる入力は警告しない
     assert_eq!(
         input_phrase("[d,r,m,f/s,l,t,d]"),
-        (SET.to_string(), Some((3840, LoopMode::Msr, 480)))
+        (SET.to_string(), Some((3840, true, false, 480)))
     );
     // 途中の小節で、入りきらずに捨てた音も警告する
     assert_eq!(
         input_phrase("[d,r,m,f,s/d]"),
-        (WARN.to_string(), Some((3840, LoopMode::Msr, 480)))
+        (WARN.to_string(), Some((3840, true, false, 480)))
     );
     // 小節線の前の空き（休符で補う）は、はみ出しではない
     assert_eq!(input_phrase("[d,r,m,f,/s]").0, SET);
@@ -662,42 +661,46 @@ fn phrase_overflow_warning() {
 }
 #[test]
 fn phrase_nobar() {
-    use crate::common::lpnlib::LoopMode;
     // nobar(): 小節線で区切らず、音を並べた長さがフレーズの長さ。警告しない
     assert_eq!(
         input_phrase("[d,r,m,f/s].nobar()"),
-        (
-            "Set Phrase!".to_string(),
-            Some((2400, LoopMode::NoBar, 480))
-        )
+        ("Set Phrase!".to_string(), Some((2400, true, true, 480)))
     );
     assert_eq!(
         input_phrase("[d,r,m,f,s].nobar()"),
-        (
-            "Set Phrase!".to_string(),
-            Some((2400, LoopMode::NoBar, 480))
-        )
+        ("Set Phrase!".to_string(), Some((2400, true, true, 480)))
     );
     // 小節線を越える音も切らない
     assert_eq!(
         input_phrase("[d,r,m,hf].nobar()"),
-        (
-            "Set Phrase!".to_string(),
-            Some((2400, LoopMode::NoBar, 960))
-        )
+        ("Set Phrase!".to_string(), Some((2400, true, true, 960)))
     );
-    // 繰り返さないフレーズには効かない
+    // 繰り返さないフレーズにも効く（前のフレーズが鳴り終わった直後から始まれる）
     assert_eq!(
-        input_phrase("[d,r,m,f/s//].nobar()").1.unwrap().1,
-        LoopMode::Once
+        input_phrase("[d,r,m,f/s//].nobar()"),
+        ("Set Phrase!".to_string(), Some((2400, false, true, 480)))
     );
-    // variation・@msr(M)= は Once にならない
+    // 弱起とは一緒に使えない（入力を受け付けない）。繰り返さないフレーズでも同じ
+    const AUFTAKT_ERR: &str = "Auftakt can't be used with nobar()!";
     assert_eq!(
-        input_phrase("@msr(2)=[d,r,m,f/s//]").1.unwrap().1,
-        LoopMode::Msr
+        input_phrase("[A3:d,r/m,f,s].nobar()"),
+        (AUFTAKT_ERR.to_string(), None)
+    );
+    assert_eq!(input_phrase("[A3:d,r/m,f//].nobar()").0, AUFTAKT_ERR);
+    assert_eq!(input_phrase("@1=[A3:d,r/m,f,s].nobar()").0, AUFTAKT_ERR);
+    // A1 は弱起ではないので使える
+    assert_eq!(input_phrase("[A1:d,r,m,f,s].nobar()").0, "Set Phrase!");
+    // variation・@msr(M)= は自分に戻らず、小節頭で始まるので、nobar() は選べない
+    assert_eq!(
+        input_phrase("@msr(2)=[d,r,m,f/s]"),
+        ("Set Phrase!".to_string(), Some((3840, false, false, 480)))
     );
     assert_eq!(
-        input_phrase("@msr(2)=[d,r,m,f/s].nobar()").1.unwrap().1,
-        LoopMode::NoBar
+        input_phrase("@msr(2)=[d,r,m,f/s].nobar()"),
+        ("nobar() can't be used for variation!".to_string(), None)
+    );
+    assert_eq!(
+        input_phrase("@1=[d,r,m,f/s].nobar()").0,
+        "nobar() can't be used for variation!"
     );
 }

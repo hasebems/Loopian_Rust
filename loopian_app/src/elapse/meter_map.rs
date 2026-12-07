@@ -115,6 +115,14 @@ impl MeterMap {
         // 区間の終わりは次の区間の頭（小節頭）なので、次の区間に入っても正しい
         seg.start_tick + (seg.msr_offset(t) + 1) * seg.tick_for_onemsr
     }
+    /// t かそれより後の最初の小節頭（t が小節頭なら t）
+    pub fn ceil_msr_top(&self, t: AbsTick) -> AbsTick {
+        if self.to_msr_tick(t).1 == 0 {
+            t
+        } else {
+            self.next_msr_top(t)
+        }
+    }
     /// t より後の最初の拍頭
     pub fn next_beat_top(&self, t: AbsTick) -> AbsTick {
         let seg = self.seg_at(t);

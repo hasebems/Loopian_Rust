@@ -162,7 +162,6 @@ impl PhraseComplemented {
     /// nobar() が付いているか。繰り返さないフレーズ（`//`）には効かない
     pub fn nobar(&self) -> bool {
         self.music_exp.iter().any(|exp| exp == "nobar()")
-            && !self.note_info.iter().any(|nt| nt == "LPEND")
     }
     /// Note Modulation Function と Music Expression Function を分離する
     fn divide_notemod_and_musicex(&mut self, nev: Vec<String>) {
@@ -365,7 +364,8 @@ impl PhraseComplemented {
 /// recombine_to_internal_format の結果
 pub struct RecombinedPhr {
     pub whole_tick: i32,
-    pub loop_mode: LoopMode,
+    pub do_loop: bool,
+    pub nobar: bool,
     /// 小節からはみ出して、切った音・捨てた音があったか（nobar() のときは常に false）
     pub overflow: bool,
     pub evts: Vec<PhrEvt>,
@@ -460,13 +460,8 @@ pub fn recombine_to_internal_format(
 
     RecombinedPhr {
         whole_tick: pr.adjust_crnt_tick(crnt_tick),
-        loop_mode: if !do_loop {
-            LoopMode::Once
-        } else if pr.nobar {
-            LoopMode::NoBar
-        } else {
-            LoopMode::Msr
-        },
+        do_loop,
+        nobar: pr.nobar,
         overflow: pr.overflow,
         evts: pr.rcmb,
     }

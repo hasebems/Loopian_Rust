@@ -24,7 +24,7 @@ pub const LOOP_MARGIN: i32 = 480;
 /// のりしろを足したフレーズと、データの頭から本体の開始までの tick 数（lead）
 struct PhrStock {
     phr: PhrData,
-    /// lead: 本体の開始（小節頭）より前に、instance を始める tick 数。
+    /// lead: 本体の開始より前に、instance を始める tick 数。
     /// = のりしろ（LOOP_MARGIN = 480）+ 弱起の長さ。データの tick 0 は、本体の開始の lead 前にあたる。
     /// 4/4 なら、弱起なし 480、`A4:` 960、`A3:` 1440、`A2:` 1920（弱起の拍の制限で、1 小節を超えない）。
     /// 使うところ:
@@ -41,7 +41,7 @@ impl PhrStock {
             lead: 0,
         }
     }
-    /// ループの周期（本体の長さ）
+    /// 本体の長さ（鳴り終わるまで）。次にどこから始めるかは、次に鳴らすフレーズの nobar で決まる
     fn period(&self) -> i32 {
         self.phr.whole_tick as i32 - self.lead
     }
@@ -78,13 +78,15 @@ impl PhrStock {
 //*******************************************************************
 #[derive(Clone)]
 struct PhrLoopWrapper {
-    origin: AbsTick,     // instance の開始（データの tick 0）
-    body_start: AbsTick, // 本体の開始（小節頭）
-    body_end: AbsTick,   // 本体の終わり = 次のループの本体の開始
-    body_msr: i32,       // 本体の最初の小節番号（表示用）
-    loop_msrs: i32,      // 本体の小節数（表示用）
+    origin: AbsTick,      // instance の開始（データの tick 0）
+    body_start: AbsTick,  // 本体の開始（Msr は小節頭。NoBar は小節頭とは限らない）
+    body_end: AbsTick,    // 本体の終わり（鳴り終わる点）
+    end_msr_top: AbsTick, // body_end かそれより後の最初の小節頭
+    body_msr: i32,        // 本体の最初の小節番号（表示用）
+    loop_msrs: i32,       // 本体の小節数（表示用。NoBar は 0）
     whole_tick: i32,
-    loop_mode: LoopMode,
+    do_loop: bool, // 鳴り終わったあと、自分に戻るか
+    nobar: bool,   // 前が鳴り終わった直後から始まれるか（表示の数え方にも使う）
     decided: bool, // 次のループで何を鳴らすかを決めた
     phrase: Rc<RefCell<PhraseLoop>>,
 }
@@ -101,8 +103,14 @@ impl PhrLoopWrapper {
         let origin = body_start + (-stock.lead);
         let period = stock.period().max(0);
         let body_msr = mm.to_msr_tick(body_start).0;
-        let tick_for_onemsr = mm.msr_top(body_msr + 1) - mm.msr_top(body_msr);
-        let loop_msrs = (period + tick_for_onemsr - 1) / tick_for_onemsr;
+        let body_end = body_start + period;
+        let end_msr_top = mm.ceil_msr_top(body_end);
+        let loop_msrs = if stock.phr.nobar {
+            0
+        } else {
+            // 自分に戻るときは、鳴り終わったあとの最初の小節頭から。そこまでの休みも含めて数える
+            mm.to_msr_tick(end_msr_top).0 - body_msr
+        };
         #[cfg(feature = "verbose")]
         println!(
             "**** PhrLoopWrapper::new: loop_id: {}, origin: {:?}, period: {}",
@@ -124,11 +132,13 @@ impl PhrLoopWrapper {
         Self {
             origin,
             body_start,
-            body_end: body_start + period,
+            body_end,
+            end_msr_top,
             body_msr,
             loop_msrs,
             whole_tick: stock.phr.whole_tick as i32,
-            loop_mode: stock.phr.loop_mode,
+            do_loop: stock.phr.do_loop,
+            nobar: stock.phr.nobar,
             decided: period == 0, // 周期のないものは繰り返さない
             phrase,
         }
@@ -243,9 +253,11 @@ impl PhrLoopManager {
             if let Some(dcs) = self.loop_decision()
                 && dcs <= crnt_.tick
             {
-                let Some(w) = self.last_gen_mut() else { break };
-                w.decided = true;
-                let (body, loop_mode) = (w.body_end, w.loop_mode);
+                let Some(w) = self.crnt_phr() else { break };
+                let (body, do_loop) = (self.next_body(w), w.do_loop);
+                if let Some(w) = self.last_gen_mut() {
+                    w.decided = true;
+                }
                 if self.phr_idx != 0 {
                     // Variation の終わり
                     self.phr_idx = 0; // 0: Normal
@@ -254,7 +266,7 @@ impl PhrLoopManager {
                     // new_phrase の場合
                     self.new_phrase = false;
                     self.gen_instance(body, estk, pbp);
-                } else if loop_mode != LoopMode::Once {
+                } else if do_loop {
                     // Loop 指定の場合
                     self.gen_instance(body, estk, pbp);
                 }
@@ -317,9 +329,17 @@ impl PhrLoopManager {
     pub fn get_phr(&self) -> Option<&Rc<RefCell<PhraseLoop>>> {
         self.crnt_phr().map(|inst| &inst.phrase)
     }
-    /// GUI で表示する Phrase Loop の小節数を返す
+    /// GUI で表示する Phrase Loop の小節数を返す（何小節目, 全何小節）
+    /// NoBar のループは、ループの頭から経った tick で何小節目かを数え、全何小節は 0（出さない）
     pub fn gen_msrcnt(&self, crnt_: &CrntTick) -> Option<(i32, i32)> {
         let phrloop = self.loop_phr(crnt_)?;
+        if phrloop.nobar {
+            if phrloop.body_end <= phrloop.body_start {
+                return None;
+            }
+            let elapsed = (crnt_.tick - phrloop.body_start).max(0);
+            return Some((elapsed / crnt_.tick_for_onemsr.max(1) + 1, 0));
+        }
         let denomirator = phrloop.loop_msrs;
         if denomirator == 0 {
             return None; // denominator が 0 の場合は None を返す
@@ -410,7 +430,18 @@ impl PhrLoopManager {
             None
         } else {
             // 次のループは必ず Normal（phr_stock[0]）から作る
-            Some(w.body_end + (-self.phr_stock[0].lead))
+            Some(self.next_body(w) + (-self.phr_stock[0].lead))
+        }
+    }
+    /// w が鳴り終わったあと、次に Normal（phr_stock[0]）の本体を始める時点。
+    /// 自分に戻るときも、Variation などから戻るときも、始まる側（Normal）の nobar で決める
+    /// - nobar() なし: 鳴り終わったあとの最初の小節頭から（そこまで休む）
+    /// - nobar(): 鳴り終わった直後から
+    fn next_body(&self, w: &PhrLoopWrapper) -> AbsTick {
+        if self.phr_stock[0].phr.nobar {
+            w.body_end
+        } else {
+            w.end_msr_top
         }
     }
     /// 小節指定・Variation の開始を決める時点（その instance の開始）
@@ -575,8 +606,12 @@ impl PhrLoopManager {
                 let body = match self.crnt_phr() {
                     // Phrase Loop がない
                     None => Some(next_top),
-                    // 本体の開始前（のりしろ）: 作り直す
-                    Some(w) if now < w.body_start => Some(w.body_start),
+                    // 本体の開始前（のりしろ）: 作り直す。新しい Phrase が nobar() でなければ小節頭から
+                    Some(w) if now < w.body_start => Some(if self.phr_stock[0].phr.nobar {
+                        w.body_start
+                    } else {
+                        estk_.tg().meter_map().ceil_msr_top(w.body_start)
+                    }),
                     // 本体の途中で、新しい Phrase の周期が同じか長い: 今すぐ追いかけ再生する
                     Some(w)
                         if !w.decided
@@ -592,7 +627,7 @@ impl PhrLoopManager {
                         None
                     }
                     // 次のループを作らないと決めたあと: 今の本体の終わりか、次の小節頭から始める
-                    Some(w) if now < w.body_end => Some(w.body_end),
+                    Some(w) if now < self.next_body(w) => Some(self.next_body(w)),
                     Some(_) => Some(next_top),
                 };
                 if let Some(body) = body {
@@ -644,7 +679,7 @@ impl PhrLoopManager {
         let Some(w) = self.crnt_phr() else {
             return;
         };
-        let (body_start, body_end) = (w.body_start, w.body_end);
+        let (body_start, body_end, end_msr_top) = (w.body_start, w.body_end, w.end_msr_top);
         self.gen_instance(body_start, estk, pbp);
         let in_last_msr = estk.tg().meter_map().next_msr_top(now) >= body_end;
         if let Some(nw) = self.last_gen_mut() {
@@ -652,6 +687,7 @@ impl PhrLoopManager {
             if in_last_msr && nw.body_end > body_end {
                 // 今のループの最後の小節で追いかけたときは、今のループの終わりで新しい Phrase の頭に戻る
                 nw.body_end = body_end;
+                nw.end_msr_top = end_msr_top;
             }
         }
     }

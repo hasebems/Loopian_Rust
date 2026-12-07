@@ -106,3 +106,19 @@ fn reserve_at_msr() {
     assert_eq!(mm.msr_top(2), t(1440 * 2));
     assert!(mm.latest_meter() == Meter(6, 8));
 }
+
+#[test]
+fn ceil_msr_top() {
+    // 4/4 のあと、2 小節目の頭（3840）から 3/4
+    let mut mm = MeterMap::new(Meter(4, 4));
+    mm.reserve_at_msr(2, Meter(3, 4));
+    // 小節頭はそのまま
+    assert_eq!(mm.ceil_msr_top(t(0)), t(0));
+    assert_eq!(mm.ceil_msr_top(t(3840)), t(3840));
+    // 小節の途中は、次の小節頭
+    assert_eq!(mm.ceil_msr_top(t(1)), t(1920));
+    assert_eq!(mm.ceil_msr_top(t(3000)), t(3840));
+    // 拍子が変わったあとは、新しい拍子の小節頭
+    assert_eq!(mm.ceil_msr_top(t(3840 + 480)), t(3840 + 1440));
+    assert_eq!(mm.ceil_msr_top(t(3840 + 1440)), t(3840 + 1440));
+}

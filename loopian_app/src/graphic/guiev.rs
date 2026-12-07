@@ -98,7 +98,12 @@ impl GuiEv {
             }
             UiMsg::PartUi(pnum, pui) => {
                 if pui.exist {
-                    let loop_msr = format!("{}/{}", pui.msr_in_loop, pui.all_msrs);
+                    // all_msrs が 0 のとき（nobar() のループ）は、何小節目かだけを出す
+                    let loop_msr = if pui.all_msrs == 0 {
+                        format!("{}", pui.msr_in_loop)
+                    } else {
+                        format!("{}/{}", pui.msr_in_loop, pui.all_msrs)
+                    };
                     self.indicator[INDC_PART + pnum] =
                         Some(format!("{} {}", loop_msr, pui.chord_name));
                 } else if pui.flow {

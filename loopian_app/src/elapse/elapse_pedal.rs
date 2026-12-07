@@ -526,7 +526,7 @@ impl PedalPart {
         self.pedal_loop = Some(Rc::clone(&ploop));
         estk.add_elapse(ploop);
         self.loop_whole_tick = msg.whole_tick as i32;
-        self.do_loop = msg.loop_mode != LoopMode::Once;
+        self.do_loop = msg.do_loop;
         if self.pedal_msg.is_none() {
             self.elapsed_tick = 0; // 次の小節から再生
         }
