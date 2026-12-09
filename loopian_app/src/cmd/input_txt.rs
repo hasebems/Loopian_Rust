@@ -3,7 +3,7 @@
 //  Released under the MIT license
 //  https://opensource.org/licenses/mit-license.php
 //
-use cli_clipboard::{ClipboardContext, ClipboardProvider};
+use arboard::Clipboard;
 use nannou::prelude::*;
 use std::sync::mpsc;
 
@@ -178,10 +178,13 @@ impl InputText {
             &KeyCode::KeyV => {
                 // for ctrl+V
                 if self.ctrl_pressed
-                    && let Ok(mut ctx) = ClipboardContext::new()
-                    && let Ok(clip_text) = ctx.get_contents()
+                    && let Ok(mut clipboard) = Clipboard::new()
+                    && let Ok(clip_text) = clipboard.get_text()
                 {
-                    self.input_text += &clip_text;
+                    // カーソル位置に挿入し、カーソルを貼り付けた文字列の後ろへ進める
+                    self.input_text.insert_str(self.input_locate, &clip_text);
+                    self.input_locate += clip_text.len();
+                    self.just_after_hokan = false;
                 }
             }
             &KeyCode::Backspace => {
