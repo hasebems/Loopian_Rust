@@ -17,6 +17,7 @@ use bevy::app::{App as BevyApp, Plugin, PreUpdate};
 use bevy::ecs::message::MessageReader;
 use bevy::input::ButtonState;
 use bevy::input::keyboard::KeyboardInput;
+use bevy::window::OnMonitor;
 use nannou::prelude::*;
 use std::env;
 use std::sync::Mutex;
@@ -61,6 +62,7 @@ fn main() {
         nannou::app(model)
             .update(update)
             .add_plugin(KeyInputPlugin)
+            .add_plugin(MonitorUnlinkPlugin)
             .run();
     }
 }
@@ -135,6 +137,11 @@ fn gen_elapse_thread() -> (Sender<ElpsMsg>, Receiver<UiMsg>) {
 //      Update & Event
 //*******************************************************************
 fn update(app: &App, model: &mut Model) {
+    if app.window_count() == 0 {
+        // PC の蓋を閉じたときなど、一時的に window が無いフレームがある。
+        // このとき main_window() はパニックするので、何もしない
+        return;
+    }
     adjust_window_size(app, model);
     model.graph.set_rs(Resize::new(app));
     let crnt_time = app.time();
@@ -200,6 +207,23 @@ fn read_from_ui_hndr(model: &mut Model) {
 }
 
 //*******************************************************************
+//      Monitor
+//*******************************************************************
+/// window と monitor の紐づけ（OnMonitor）を外すプラグイン
+/// Bevy 0.19 では、monitor の entity を消すと、その上の window も一緒に消える（HasWindows が linked_spawn）。
+/// PC の蓋を閉じると内蔵ディスプレイの monitor が消え、window が消えてアプリが終了してしまうため、
+/// OnMonitor が付けられたらすぐ外す
+struct MonitorUnlinkPlugin;
+impl Plugin for MonitorUnlinkPlugin {
+    fn build(&self, app: &mut BevyApp) {
+        app.add_observer(unlink_monitor);
+    }
+}
+fn unlink_monitor(ev: On<Insert, OnMonitor>, mut commands: Commands) {
+    commands.entity(ev.entity).try_remove::<OnMonitor>();
+}
+
+//*******************************************************************
 //      Key Input
 //*******************************************************************
 /// Bevy から受け取ったキー入力を、update で処理するまで貯めておく
@@ -236,6 +260,9 @@ fn read_key_input(model: &mut Model) {
 //      View
 //*******************************************************************
 fn view(app: &App, model: &Model) {
+    if app.window_count() == 0 {
+        return;
+    }
     let draw = app.draw();
     let tm = app.time();
 
