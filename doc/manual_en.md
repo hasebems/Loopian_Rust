@@ -334,9 +334,11 @@ This document explains all features of Loopian.
 - `O`: No chord conversion (pedal)
 - `I`: `dms` (I chord)
 - `I#`: `dimisi` (adding # after the number raises the chord a half step; b lowers it a half step)
-- When specifying church modes such as `_ion, _dor, _lyd, _mix, _aeo`, the behavior differs from normal chord specification
-    - `Iion` means the Ionian scale with I as the tonic
-    - When the combination of Roman numeral and church mode is one of these five: `Iion, IIdor, IVlyd, Vmix, VIaeo`, it becomes the diatonic scale of the current key; for any other root, it shifts in parallel by the difference in Roman numeral from that combination
+- `_chr, _ion, _dor, _lyd, _mix, _aeo` are special notations that shift the pitches of the Phrase in parallel
+    - `Ichr, Iion, IIdor, IVlyd, Vmix, VIaeo` are the base and do not shift. With any other root, the notes shift by the difference
+        - e.g. `IIchr` and `IIIdor` both shift up a whole step
+    - `_chr` outputs the shifted notes as they are (no conversion)
+    - `_ion, _dor, _lyd, _mix, _aeo` fit the shifted notes to the diatonic notes of the current key (converted to a church mode)
 - `lydian`: Lydian scale with current key as root
 - Adding `!` at end of chord adopts upper side when matching notes are equidistant (normally adopts lower side)
 - When chord or scale is indeterminable, results in error and only plays key's tonic
@@ -375,11 +377,11 @@ This document explains all features of Loopian.
     |Half-diminished seventh|_m7-5|`oxxo-xxox-xxox`|
     |Suspended fourth|_sus4|`oxxx-xoxo-xxxx`|
     |Dominant seventh suspended fourth|_7sus4|`oxxx-xoxo-xxox`|
-    |Chromatic|_chr|`oooo-oooo-oooo`|
 
 - Church Modes and Other Scales
     |Mode Name|Mode Notation|Mode Constitution|
     |-|-|-|
+    |Chromatic|_chr|`oooo-oooo-oooo`|
     |Ionian|_ion|`oxox-ooxo-xoxo`|
     |Dorian|_dor|`oxoo-xoxo-xoxo`|
     |Lydian|_lyd|`oxox-oxoo-xoxo`|

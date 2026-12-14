@@ -356,9 +356,11 @@ cd /path/to/loopian
 - `O` : コード変換は行わない(pedal)
 - `I` : `dms` (Iの和音)
 - `I#` : `dimisi` (数字の後に # を付けると半音高いコードになる。b は半音低くなる)
-- `_ion, _dor, _lyd, _mix, _aeo` という教会旋法を指定した場合、通常のコード指定とは動作が変わる
-    - `Iion` : Iを主音としたイオニアンスケール(Ionian)を意味する
-    - ローマ数字と教会旋法の組み合わせが `Iion, IIdor, IVlyd, Vmix, VIaeo` の五種類のとき、現在の調のダイアトニックスケールになり、それ以外の root が指定された場合、前述した組み合わせのローマ数字の差分分だけ並行移動する。
+- `_chr, _ion, _dor, _lyd, _mix, _aeo` は、Phrase の音程を並行移動させる特殊な指定
+    - `Ichr, Iion, IIdor, IVlyd, Vmix, VIaeo` が基準で、移動しない。root がこれと違うと、その差だけ移動する
+        - 例: `IIchr` と `IIIdor` は、どちらも全音上に移動する
+    - `_chr` は、移動した音をそのまま出す（音は変換しない）
+    - `_ion, _dor, _lyd, _mix, _aeo` は、移動した音を現在の調のダイアトニックの音に合わせる（教会旋法に変換される）
 - `lydian` : 現在のkeyを主音としたリディアンスケール
 - `!` をコードの最後に追加すると、当てはまる音が等距離の場合、上側を採用する（通常は下側を採用）
 - コードやスケールが判断不能の場合、エラーとなり調の主音しか出ない
@@ -398,11 +400,11 @@ cd /path/to/loopian
     |導七和音|_m7-5|`oxxo-xxox-xxox`|
     |suspended4th|_sus4|`oxxx-xoxo-xxxx`|
     |属七+suspended4th|_7sus4|`oxxx-xoxo-xxox`|
-    |全半音|_chr|`oooo-oooo-oooo`|
 
 - 教会旋法、各種スケール
     |和音名|和音の表記|和音の構成音|
     |-|-|-|
+    |全半音|_chr|`oooo-oooo-oooo`|
     |イオニア|_ion|`oxox-ooxo-xoxo`|
     |ドリアン|_dor|`oxoo-xoxo-xoxo`|
     |リディアン|_lyd|`oxox-oxoo-xoxo`|
