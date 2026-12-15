@@ -272,7 +272,7 @@ impl InputText {
         }
         self.just_after_hokan = false;
     }
-    /// ダイレクト演奏モードの中で押されたキー
+    /// 直接演奏モードの中で押されたキー
     /// 音のキー・Q・I・Esc・ctrl+数字 のほかは何もしない
     fn key_pressed_in_direct_mode(&mut self, key: &KeyCode, repeat: bool) {
         match key {
@@ -364,7 +364,7 @@ impl InputText {
     }
     /// window がアクティブでなくなった
     /// 他のアプリへの切り替えなどでは、キーを離したイベントが来ないため、
-    /// 押しているキーをすべて離したことにする（ダイレクト演奏の音も止める。モードはそのまま）
+    /// 押しているキーをすべて離したことにする（直接演奏の音も止める。モードはそのまま）
     fn focus_lost(&mut self) {
         self.shift_pressed = false;
         self.ctrl_pressed = false;
@@ -380,7 +380,7 @@ impl InputText {
         !c.is_control() && // 制御文字を除外
         ((*c != ' ') || !self.shift_pressed) && // Shift+Space を除外
         !self.ctrl_pressed && // Ctrl 押下中は除外
-        !self.direct.is_active() // ダイレクト演奏モードの中は除外
+        !self.direct.is_active() // 直接演奏モードの中は除外
     }
     /// 直前の文字が prev_char なら、その2文字（直前の文字と今回の入力）を消して
     /// symbol に差し替える。差し替えたら true を返す。
@@ -460,11 +460,7 @@ impl InputText {
     //*******************************************************************
     /// Log に記録しないコマンドを処理 (例: !q, !load, !clear)
     fn non_logged_command(&mut self, itxt: String, graphmsg: &mut Vec<GraphicMsg>) {
-        if itxt == "!dp" || itxt == "!directplay" {
-            // ダイレクト演奏モードに入る（!s などの前方一致より先に見る）
-            self.direct.enter();
-            self.set_answer_line("Direct play mode. Press Esc to exit.".to_string());
-        } else if itxt == "!q" || itxt == "!quit" {
+        if itxt == "!q" || itxt == "!quit" {
             // The end of the App
             self.cmd.send_quit();
             self.gen_log(0, "".to_string());
@@ -635,6 +631,26 @@ impl InputText {
     //*******************************************************************
     /// 一行分のコマンド入力（手入力＆ファイル入力）
     fn one_command(&mut self, itxt: String, graphmsg: &mut Vec<GraphicMsg>, verbose: bool) {
+        // 直接演奏モードの出入り（モードは InputText が持つので、ここで受ける）
+        let direct_answer = match itxt.as_str() {
+            "dp" | "directplay" => {
+                self.direct.enter();
+                Some("Direct play mode. Press Esc to exit.")
+            }
+            "dp.off" | "directplay.off" => {
+                if let Some(msg) = self.direct.exit() {
+                    self.cmd.sndr.send_msg_to_elapse(ElpsMsg::Direct(msg));
+                }
+                Some("Exited direct play mode.")
+            }
+            _ => None,
+        };
+        if let Some(answer) = direct_answer {
+            let answer = answer.to_string();
+            let answer0 = if verbose { Some(&answer) } else { None };
+            self.set_history("".to_string(), itxt, answer0);
+            return;
+        }
         //let time = get_crnt_date_txt();
         let msg = if let Some(answer) = self.cmd.put_and_get_responce(&itxt) {
             let answer0 = if verbose { Some(&(answer.0)) } else { None };

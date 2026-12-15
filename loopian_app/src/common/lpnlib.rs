@@ -628,12 +628,12 @@ pub enum MsgEfct {
     Cc70(i16),
 }
 
-//  Direct（ダイレクト演奏: ctrl+キーで、押している間だけ鳴らす）
+//  Direct（直接演奏: PC キーボードのキーを押している間だけ鳴らす）
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MsgDirect {
     NoteOn(i16, u8),  // part, note（key を足す前の音番号）
     NoteOff(i16, u8), // part, note（NoteOn と同じ値）
-    AllOff,           // ダイレクト演奏の音をすべて止める
+    AllOff,           // 直接演奏の音をすべて止める
 }
 
 //  ElpsMsg <- Phr *- PhrData *- PhrEvt <- NoteEvt / PedalEvt / ...

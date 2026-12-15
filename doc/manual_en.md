@@ -47,6 +47,7 @@
     - [File Conversion](#file-conversion)
 - [Additional Extended Specifications](#additional-extended-specifications)
     - [Playback Control Specifications](#playback-control-specifications)
+    - [Direct Play Mode with the PC Keyboard](#direct-play-mode-with-the-pc-keyboard)
     - [Additional Set Command Specifications](#additional-set-command-specifications)
     - [More Detailed Control of Damper Pedal](#more-detailed-control-of-damper-pedal)
     - [Detailed Specifications of Musical Expression Functions](#detailed-specifications-of-musical-expression-functions)
@@ -569,18 +570,22 @@ This document explains all features of Loopian.
     - `efct.cc70(nn)`: Send nn(0-127) to cc70
     - `efct.dmp(nn)`: Send nn(0-127) when cc64 Damper turns on
 - When you press Ctrl plus a number key during playback, the tempo is temporarily reduced by (number × 10) percent.
-- `!directplay` (or `!dp`) enters direct play mode; Esc exits it.
-    - In this mode, each key below plays a note of the input part for as long as it is held (velocity 100). The prompt changes to something like `R1-`.
-    - Middle row `A` `S` `D` `F` `G` `H` `J` `K`: d r m f s l t +d
-    - Upper row `W` `E` `T` `Y` `U`: di ri fi si li
-    - Holding `Q` as well lowers the note by one octave; holding `I` raises it by one octave.
-    - The pitch follows the oct of the input part and the key.
-    - You cannot type text in this mode. Ctrl plus a number key still works.
-    - All notes stop when you exit with Esc or when the Loopian window becomes inactive.
-    - Some keyboards cannot register certain combinations of keys pressed at once, so part of a chord may not sound.
 - Ctrl+V pastes the clipboard text into the input line.
 - By writing `&&` and placing separate commands on both sides, you can specify multiple commands on a single line.
     - `&&` cannot be used within file descriptions.
+
+### Direct Play Mode with the PC Keyboard
+
+- Direct play mode lets you use the PC Keyboard as a musical keyboard and play directly by typing on the PC Keyboard.
+- `directplay` (or `dp`) enters direct play mode; Esc exits it.
+- In this mode, each key below plays a note of the input part for as long as it is held (velocity 100). The prompt changes to something like `R1-`.
+- Middle row `A` `S` `D` `F` `G` `H` `J` `K`: d r m f s l t +d
+- Upper row `W` `E` `T` `Y` `U`: di ri fi si li
+- Holding `Q` as well lowers the note by one octave; holding `I` raises it by one octave.
+- The pitch follows the oct of the input part and the key.
+- You cannot type text in this mode. Ctrl plus a number key still works.
+- All notes stop when you exit the mode or when the Loopian window becomes inactive.
+- When writing direct play mode in a file, write `directplay.off` (or `dp.off`) to exit the mode.
 
 ### Additional Set Command Specifications
 

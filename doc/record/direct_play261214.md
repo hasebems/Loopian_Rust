@@ -1,4 +1,4 @@
-# ダイレクト演奏機能の設計（2026/12/14）
+# PC Keyboard による直接演奏機能の設計（2026/12/14）
 
 PC キーボードのキーを押している間だけ、その音を鳴らす機能を加える。
 押したら Note On、離したら Note Off を出す。
@@ -7,13 +7,15 @@ PC キーボードのキーを押している間だけ、その音を鳴らす�
 
 ### 操作
 
-- ダイレクト演奏モードを設け、モードの中でキーを押して鳴らす
-    - `!directplay`（あるいは `!dp`）を入力して Enter でモードに入る。`!` で始まるコマンドなので、ログには残らない
-    - Esc でモードから出る。出るとき、鳴らしている音をすべて止める
+- 直接演奏モードを設け、モードの中でキーを押して鳴らす
+    - `directplay`（あるいは `dp`）を入力して Enter でモードに入る。ほかのコマンドと同じくログに残る
+    - Esc か、`directplay.off`（あるいは `dp.off`）でモードから出る。出るとき、鳴らしている音をすべて止める
+    - モードの中では文字を入力できないので、`directplay.off` はファイルの中でしか使えない
+    - ファイルに書いておけば、`!msr()` などで読み込んだときにモードに入る・出る。Esc はファイルに書けないので、出るコマンドも設ける
 - モードの中では、下の表のキーと Q・I、Esc だけが働く。文字は入力されず、Enter・Backspace・矢印キー・履歴も働かない
     - ctrl+数字（テンポを遅らせる）は、モードの中でも働く
 - モードの中では、入力行のプロンプトを `R1>` から `R1-` に変える（パート名はその時の入力パート）
-- Loopian の window がアクティブでなくなったら、ダイレクト演奏の音をすべて止める。モードはそのまま
+- Loopian の window がアクティブでなくなったら、直接演奏の音をすべて止める。モードはそのまま
     - 他のアプリに切り替えたときなど、キーを離したイベントが来なくても、音が鳴ったままにならない
     - 同じ理由で、ctrl・shift・Q・I を押していない状態に戻し、ctrl+数字 でテンポを遅らせている途中ならテンポも戻す
 
@@ -62,7 +64,7 @@ GUI スレッドから直接 MIDI を送らず、`ElpsMsg` で演奏スレッド
 - 演奏スレッドに、必要なものがそろっている
     - 現在のキー（`ElapseStack::current_key`。`key` コマンドで即座に変わる）
     - 同じ音の重なりの管理（`inc_key_map` / `dec_key_map`）。Phrase と同じ音を鳴らしたとき、`set.samenote` の扱いが Phrase の音と同じになる
-    - 画面のノート表示（`inc_key_map` が `UiMsg::NoteUi` を送る）。ダイレクト演奏の音もグラフィックに出る
+    - 画面のノート表示（`inc_key_map` が `UiMsg::NoteUi` を送る）。直接演奏の音もグラフィックに出る
 - 遅れはほとんど増えない。演奏スレッドは `recv_timeout` で待っているので、メッセージが来ればすぐ起きる。チャンネル 1 回ぶんの遅れ（µs 程度）しか足されない
 
 キー入力から発音までの遅れは、GUI 側のキー取得のほうが大きい。キーイベントはフレームごと（垂直同期で約 16.7ms ごと）にまとめて処理されるため、最大で 1 フレームぶん遅れる。これは elapse を通すかどうかと関係なく起こる。
@@ -77,7 +79,7 @@ Direct(MsgDirect),
 pub enum MsgDirect {
     NoteOn(i16, u8),  // part, note（key を足す前の音番号）
     NoteOff(i16, u8), // part, note（NoteOn と同じ値）
-    AllOff,           // ダイレクト演奏の音をすべて止める
+    AllOff,           // 直接演奏の音をすべて止める
 }
 ```
 
@@ -87,11 +89,11 @@ pub enum MsgDirect {
 
 ### GUI 側（`cmd/input_txt.rs`）
 
-- ダイレクト演奏の状態を持つ `DirectPlay`（新しいファイル `cmd/direct_play.rs`）を作り、`InputText` が持つ
+- 直接演奏の状態を持つ `DirectPlay`（新しいファイル `cmd/direct_play.rs`）を作り、`InputText` が持つ
     - モードの中か
     - 押しているキー → 送った (part, note) の対応
     - Q・I を押しているか
-- `non_logged_command` で `!directplay` / `!dp`（完全一致）を受けてモードに入る。`!s`（save）などの前方一致の判定より先に見る
+- `one_command` で `directplay` / `dp`（完全一致）を受けてモードに入り、`directplay.off` / `dp.off` を受けて出る。手入力の行も、ファイルから読み込んだ行も `one_command` を通る。モードは `InputText` が持つので、`LoopianCmd`（`cmdparse.rs`）には渡さない
 - モードの中では、`key_pressed` / `key_released` を `DirectPlay` に渡し、Esc と ctrl+数字 のほかは今までの処理に回さない。文字入力もしない
 - ctrl の押下状態の管理は今までのまま（シフトと数字キー以外のどのキーを離しても `ctrl_pressed` を false にする）
     - この回避策は、Karabiner で左 ctrl+H/J/K/L を矢印キーに変えているとき、ctrl を離したイベントが Loopian から見てずれるためのもの（コメントの「カーソルKeyに使うと Ctrl Released が反応しないため」）
@@ -112,7 +114,7 @@ pub enum MsgDirect {
 
 ## 入力行を ASCII に限る
 
-ダイレクト演奏とは別の、もとからある不具合の修正。
+直接演奏とは別の、もとからある不具合の修正。
 
 ### 問題
 
@@ -133,7 +135,7 @@ option+文字（å など）も ASCII 以外なので入らなくなる。
 
 ## マニュアル
 
-`doc/manual.md` / `doc/manual_en.md` の ctrl+数字 の項の近くに、ダイレクト演奏の操作（`!directplay` / `!dp`、Esc、キーと階名の対応、Q・I、velocity 100）を足す。
+`doc/manual.md` / `doc/manual_en.md` の ctrl+数字 の項の近くに、直接演奏の操作（`directplay` / `dp`、Esc、キーと階名の対応、Q・I、velocity 100）を足す。
 キーボードによっては同時に押せるキーの組み合わせに制限があり、和音で一部の音が鳴らないことがある、とも書く。
 書かれていなかった ctrl+V（貼り付け）も足す。
 
@@ -145,14 +147,14 @@ option+文字（å など）も ASCII 以外なので入らなくなる。
 - `elapse/stack_elapse.rs`: `direct()` で Note On / Off / AllOff を出す。鳴らしている音は `direct_notes` に覚える
 - `cmd/direct_play.rs`（新規）: `DirectPlay`。モードの中か、キーと音の対応、Q・I、鳴らしているキーを持ち、送る `MsgDirect` を返す
 - `cmd/input_txt.rs`
-    - `!dp` / `!directplay` でモードに入る。モードの中のキーは `key_pressed_in_direct_mode()` で扱う
+    - `dp` / `directplay` でモードに入る。モードの中のキーは `key_pressed_in_direct_mode()` で扱う
     - ctrl+数字 の処理を `ctrl_digit_pressed()` に切り出し、モードの中と外で使う
     - `KeyInput::FocusLost` で押下状態を解除し、音を止める
     - ASCII 以外を捨てる（`exclusion_condition`、`only_ascii()`）
 - `main.rs`: `KeyInput::Pressed` にキーリピートのフラグを渡す。`WindowFocused`（`focused: false`）を、そのフレームのキー入力のあとに `KeyInput::FocusLost` としてキューに入れる
 - `graphic/draw_graph.rs`: モードの中はプロンプトを `R1-` にする
 - `cmd/seq_stock.rs` / `cmd/cmdparse.rs`: 入力パートの base_note の getter
-- マニュアル（日英）: ダイレクト演奏と、書かれていなかった ctrl+V（貼り付け）を足した
+- マニュアル（日英）: 直接演奏と、書かれていなかった ctrl+V（貼り付け）を足した
 
 ### 確かめたこと
 
@@ -160,9 +162,19 @@ option+文字（å など）も ASCII 以外なので入らなくなる。
 - `test/test_direct_play.rs`
     - キーと音の対応、Q・I（両方押し、途中で離した場合）、モードを出たとき・アクティブでなくなったときの AllOff
     - 入力パート・`set.oct` に base_note が従うこと
-    - キー入力から `!dp` + Enter でモードに入り、鳴らし、キーリピートを無視し、文字が入らず、Esc で出て音が止まること
+    - キー入力から `dp` + Enter でモードに入り、鳴らし、キーリピートを無視し、文字が入らず、Esc で出て音が止まること
     - ASCII 以外の文字（Œ）を続けて打っても落ちず、入力行に入らないこと
 - 実際にキーを押して鳴らすことは、まだ確かめていない
+
+## `!` なしのコマンドに変更（2026/12/15）
+
+`!directplay` / `!dp` を、`directplay` / `dp` に変えた。`!` なしにすると、ファイルに書いておき、`!msr()` などで読み込んだときにモードに入れられる。
+ファイルには Esc を書けないので、モードから出るコマンド `directplay.off` / `dp.off` を足した。Esc でも今までどおり出られる。
+
+- `input_txt.rs`: `non_logged_command` から `one_command` に移した。ほかのコマンドと同じく履歴・ログに残る
+- 上の仕様・設計・マニュアルも直した
+- `test/test_direct_play.rs`: `set_command`（ファイルから読み込んだ行と同じ経路）で `dp` で入り、`dp.off` で出て音が止まることを足した
+- `cargo test` は全件通る
 
 ## 確かめること
 

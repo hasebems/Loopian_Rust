@@ -81,7 +81,7 @@ fn base_note_follows_oct() {
     assert_eq!(cmd.get_input_base_note(), 36);
 }
 
-/// キー入力から、ダイレクト演奏モードの出入りと発音までを通して確かめる
+/// キー入力から、直接演奏モードの出入りと発音までを通して確かめる
 #[test]
 fn direct_mode_via_key_input() {
     use crate::cmd::input_txt::{InputText, KeyInput};
@@ -93,11 +93,7 @@ fn direct_mode_via_key_input() {
         itxt.key_input(KeyInput::Pressed(key, Some(ch.to_string()), false), &mut gmsg);
         itxt.key_input(KeyInput::Released(key), &mut gmsg);
     }
-    for (k, c) in [
-        (KeyCode::Digit1, "!"),
-        (KeyCode::KeyD, "d"),
-        (KeyCode::KeyP, "p"),
-    ] {
+    for (k, c) in [(KeyCode::KeyD, "d"), (KeyCode::KeyP, "p")] {
         type_key(&mut itxt, k, c);
     }
     type_key(&mut itxt, KeyCode::Enter, "\r");
@@ -133,4 +129,33 @@ fn direct_mode_via_key_input() {
         direct_msgs(&rxmsg),
         vec![MsgDirect::NoteOn(RIGHT1 as i16, 62), MsgDirect::AllOff]
     );
+}
+
+/// ファイルから読み込んだ行と同じ経路（set_command）で、`dp` で入り `dp.off` で出る
+#[test]
+fn direct_mode_by_command() {
+    use crate::cmd::input_txt::{InputText, KeyInput};
+    let (txmsg, rxmsg) = std::sync::mpsc::channel();
+    let mut itxt = InputText::new(txmsg);
+    let mut gmsg = Vec::new();
+    itxt.set_command("dp".to_string(), &mut gmsg);
+    assert!(itxt.is_direct_mode());
+    itxt.key_input(KeyInput::Pressed(KeyCode::KeyA, Some("a".into()), false), &mut gmsg);
+    itxt.set_command("dp.off".to_string(), &mut gmsg);
+    assert!(!itxt.is_direct_mode());
+    let msgs: Vec<MsgDirect> = rxmsg
+        .try_iter()
+        .filter_map(|m| match m {
+            ElpsMsg::Direct(d) => Some(d),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        msgs,
+        vec![MsgDirect::NoteOn(RIGHT1 as i16, 60), MsgDirect::AllOff]
+    );
+    itxt.set_command("directplay".to_string(), &mut gmsg);
+    assert!(itxt.is_direct_mode());
+    itxt.set_command("directplay.off".to_string(), &mut gmsg);
+    assert!(!itxt.is_direct_mode());
 }

@@ -73,9 +73,9 @@ pub struct ElapseStack {
     key_map: [[i32; (MAX_NOTE_NUMBER - MIN_NOTE_NUMBER + 1) as usize]; MAX_MIDI_CHANNELS],
     limit_for_deb: i32,
     part_ui_old: [bool; MAX_KBD_PART + MAX_VIOLIN_PART],
-    direct_notes: Vec<DirectNote>, // ダイレクト演奏で鳴らしている音
+    direct_notes: Vec<DirectNote>, // 直接演奏で鳴らしている音
 }
-/// ダイレクト演奏で鳴らしている音
+/// 直接演奏で鳴らしている音
 /// Note Off は、Note On のときに送った音番号・ch で送る（あとで key が変わっても正しい音が止まる）
 struct DirectNote {
     part: i16,
@@ -308,7 +308,7 @@ impl ElapseStack {
         self.crnt_time = Instant::now();
 
         // message 受信処理
-        // ダイレクト演奏は Elapse の予定を変えないので、入れ直さない
+        // 直接演奏は Elapse の予定を変えないので、入れ直さない
         let received = matches!(&msg, Ok(m) if !matches!(m, Direct(_)));
         if self.handle_msg(msg) {
             self.send_msg_to_rx(ElpsMsg::Ctrl(MsgCtrl::Quit));
