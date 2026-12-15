@@ -723,3 +723,19 @@ fn phrase_nobar() {
         "nobar() can't be used for variation!"
     );
 }
+
+/// ASCII 以外の文字は入力行に入らない（以前は 2 文字目でパニックしていた）
+#[test]
+fn non_ascii_input_ignored() {
+    use crate::cmd::input_txt::{InputText, KeyInput};
+    use nannou::prelude::KeyCode;
+    let (txmsg, _rxmsg) = std::sync::mpsc::channel();
+    let mut itxt = InputText::new(txmsg);
+    let mut gmsg = Vec::new();
+    for ch in ["a", "Œ", "Œ", "b"] {
+        itxt.key_input(KeyInput::Pressed(KeyCode::KeyQ, Some(ch.into())), &mut gmsg);
+        itxt.key_input(KeyInput::Released(KeyCode::KeyQ), &mut gmsg);
+    }
+    itxt.key_input(KeyInput::Pressed(KeyCode::Backspace, None), &mut gmsg);
+    assert_eq!(itxt.get_input_text(1000.0, 10.0).0, vec!["a".to_string()]);
+}

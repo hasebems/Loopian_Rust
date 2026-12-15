@@ -182,6 +182,7 @@ impl InputText {
                     && let Ok(clip_text) = clipboard.get_text()
                 {
                     // カーソル位置に挿入し、カーソルを貼り付けた文字列の後ろへ進める
+                    let clip_text = only_ascii(&clip_text);
                     self.input_text.insert_str(self.input_locate, &clip_text);
                     self.input_locate += clip_text.len();
                     self.just_after_hokan = false;
@@ -217,7 +218,7 @@ impl InputText {
             &KeyCode::ArrowUp => {
                 if self.input_locate == 0 {
                     if let Some(txt) = self.history.arrow_up() {
-                        self.input_text = txt.0;
+                        self.input_text = only_ascii(&txt.0);
                         self.history_cnt = txt.1;
                     }
                     self.input_locate = 0;
@@ -226,7 +227,7 @@ impl InputText {
             &KeyCode::ArrowDown => {
                 if self.input_locate == 0 {
                     if let Some(txt) = self.history.arrow_down() {
-                        self.input_text = txt.0;
+                        self.input_text = only_ascii(&txt.0);
                         self.history_cnt = txt.1;
                     }
                     self.input_locate = 0;
@@ -298,6 +299,7 @@ impl InputText {
         }
     }
     fn exclusion_condition(&self, c: &char) -> bool {
+        c.is_ascii() && // ASCII 以外を除外（入力行は ASCII だけを扱う）
         !c.is_control() && // 制御文字を除外
         ((*c != ' ') || !self.shift_pressed) && // Shift+Space を除外
         !self.ctrl_pressed // Ctrl 押下中は除外
@@ -479,7 +481,7 @@ impl InputText {
                 });
             }
             FileAction::SetInputText(txt) => {
-                self.input_text = txt;
+                self.input_text = only_ascii(&txt);
             }
             FileAction::SetMeasure(msr0) => {
                 self.cmd.set_measure(msr0);
@@ -570,4 +572,8 @@ impl InputText {
             self.set_answer_line(a.to_string());
         }
     }
+}
+/// 入力行は ASCII だけを扱う（カーソル位置を文字数で数え、String の位置はバイト数のため）
+fn only_ascii(txt: &str) -> String {
+    txt.chars().filter(|c| c.is_ascii()).collect()
 }
