@@ -8,6 +8,7 @@ use nannou::prelude::*;
 use std::sync::mpsc;
 
 use super::cmdparse::*;
+use super::direct_play::DirectPlay;
 use crate::common::lpnlib::*;
 use crate::common::txt_common::*;
 use crate::file::cnv_file;
@@ -18,13 +19,15 @@ use crate::graphic::guiev::GuiEv;
 // return msg from command receiving job
 pub struct CmndRtn(pub String, pub GraphicMsg);
 
-/// キーボードからの入力（Bevy の KeyboardInput から作る）
+/// キーボードからの入力（Bevy の KeyboardInput・WindowFocused から作る）
 #[derive(Debug, Clone)]
 pub enum KeyInput {
-    /// 押されたキーと、そのキーで入力された文字
-    Pressed(KeyCode, Option<String>),
+    /// 押されたキーと、そのキーで入力された文字、キーリピートか
+    Pressed(KeyCode, Option<String>, bool),
     /// 離されたキー
     Released(KeyCode),
+    /// window がアクティブでなくなった（キーを離したイベントが来ないことがある）
+    FocusLost,
 }
 
 //*******************************************************************
@@ -42,6 +45,7 @@ pub struct InputText {
     ctrl_pressed: bool,
     just_after_hokan: bool,
     riten_sent: bool,
+    direct: DirectPlay,
 }
 impl InputText {
     //const CURSOR_MAX_VISIBLE_LOCATE: usize = 65;
@@ -60,6 +64,7 @@ impl InputText {
             ctrl_pressed: false,
             just_after_hokan: false,
             riten_sent: false,
+            direct: DirectPlay::new(),
         }
     }
     pub fn get_history_locate(&self) -> usize {
@@ -70,6 +75,9 @@ impl InputText {
     }
     pub fn get_input_part(&self) -> usize {
         self.cmd.get_input_part()
+    }
+    pub fn is_direct_mode(&self) -> bool {
+        self.direct.is_active()
     }
     pub fn get_indicator_key_stock(&self) -> String {
         self.cmd.get_indicator_key_stock()
@@ -148,8 +156,8 @@ impl InputText {
     /// 押されたキーの処理のあと、そのキーで入力された文字を処理する（nannou 0.19 の順番と同じ）
     pub fn key_input(&mut self, input: KeyInput, graphmsg: &mut Vec<GraphicMsg>) {
         match input {
-            KeyInput::Pressed(key, text) => {
-                self.key_pressed(&key, graphmsg);
+            KeyInput::Pressed(key, text, repeat) => {
+                self.key_pressed(&key, repeat, graphmsg);
                 if let Some(text) = text {
                     for c in text.chars() {
                         // 制御文字（例: バックスペース）を除外
@@ -162,9 +170,17 @@ impl InputText {
             KeyInput::Released(key) => {
                 self.key_released(&key);
             }
+            KeyInput::FocusLost => {
+                self.focus_lost();
+            }
         }
     }
-    fn key_pressed(&mut self, key: &KeyCode, graphmsg: &mut Vec<GraphicMsg>) {
+    fn key_pressed(&mut self, key: &KeyCode, repeat: bool, graphmsg: &mut Vec<GraphicMsg>) {
+        self.direct.oct_key(key, true);
+        if self.direct.is_active() {
+            self.key_pressed_in_direct_mode(key, repeat);
+            return;
+        }
         match key {
             &KeyCode::ShiftLeft | &KeyCode::ShiftRight => {
                 self.shift_pressed = true;
@@ -242,24 +258,7 @@ impl InputText {
             | &KeyCode::Digit7
             | &KeyCode::Digit8
             | &KeyCode::Digit9 => {
-                if self.ctrl_pressed {
-                    let num = match key {
-                        KeyCode::Digit1 => 1,
-                        KeyCode::Digit2 => 2,
-                        KeyCode::Digit3 => 3,
-                        KeyCode::Digit4 => 4,
-                        KeyCode::Digit5 => 5,
-                        KeyCode::Digit6 => 6,
-                        KeyCode::Digit7 => 7,
-                        KeyCode::Digit8 => 8,
-                        KeyCode::Digit9 => 9,
-                        _ => 0,
-                    };
-                    if num > 0 {
-                        self.cmd.set_riten(num * -10);
-                        self.riten_sent = true;
-                    }
-                }
+                self.ctrl_digit_pressed(key);
             }
             &KeyCode::ControlRight => {}
             &KeyCode::AltLeft => {}
@@ -273,7 +272,71 @@ impl InputText {
         }
         self.just_after_hokan = false;
     }
+    /// ダイレクト演奏モードの中で押されたキー
+    /// 音のキー・Q・I・Esc・ctrl+数字 のほかは何もしない
+    fn key_pressed_in_direct_mode(&mut self, key: &KeyCode, repeat: bool) {
+        match key {
+            &KeyCode::Escape => {
+                if let Some(msg) = self.direct.exit() {
+                    self.cmd.sndr.send_msg_to_elapse(ElpsMsg::Direct(msg));
+                }
+            }
+            &KeyCode::ControlLeft => {
+                self.ctrl_pressed = true;
+            }
+            &KeyCode::ShiftLeft | &KeyCode::ShiftRight => {
+                self.shift_pressed = true;
+            }
+            &KeyCode::Digit1
+            | &KeyCode::Digit2
+            | &KeyCode::Digit3
+            | &KeyCode::Digit4
+            | &KeyCode::Digit5
+            | &KeyCode::Digit6
+            | &KeyCode::Digit7
+            | &KeyCode::Digit8
+            | &KeyCode::Digit9 => {
+                self.ctrl_digit_pressed(key);
+            }
+            _ => {
+                // キーリピートは無視する
+                if !repeat {
+                    let part = self.cmd.get_input_part();
+                    let base_note = self.cmd.get_input_base_note();
+                    if let Some(msg) = self.direct.note_key_pressed(key, part, base_note) {
+                        self.cmd.sndr.send_msg_to_elapse(ElpsMsg::Direct(msg));
+                    }
+                }
+            }
+        }
+    }
+    /// ctrl+数字: 押している間だけテンポを (数字×10)% 遅くする
+    fn ctrl_digit_pressed(&mut self, key: &KeyCode) {
+        if !self.ctrl_pressed {
+            return;
+        }
+        let num = match key {
+            KeyCode::Digit1 => 1,
+            KeyCode::Digit2 => 2,
+            KeyCode::Digit3 => 3,
+            KeyCode::Digit4 => 4,
+            KeyCode::Digit5 => 5,
+            KeyCode::Digit6 => 6,
+            KeyCode::Digit7 => 7,
+            KeyCode::Digit8 => 8,
+            KeyCode::Digit9 => 9,
+            _ => 0,
+        };
+        if num > 0 {
+            self.cmd.set_riten(num * -10);
+            self.riten_sent = true;
+        }
+    }
     fn key_released(&mut self, key: &KeyCode) {
+        self.direct.oct_key(key, false);
+        if let Some(msg) = self.direct.note_key_released(key) {
+            self.cmd.sndr.send_msg_to_elapse(ElpsMsg::Direct(msg));
+        }
         match key {
             &KeyCode::ShiftLeft | &KeyCode::ShiftRight => {
                 self.shift_pressed = false;
@@ -294,15 +357,30 @@ impl InputText {
             }
             _ => {
                 // カーソルKeyに使うと Ctrl Released が反応しないため
+                // （Karabiner で ctrl+H/J/K/L を矢印キーに変えているとき、ctrl の押下・解放がずれる）
                 self.ctrl_pressed = false;
             }
+        }
+    }
+    /// window がアクティブでなくなった
+    /// 他のアプリへの切り替えなどでは、キーを離したイベントが来ないため、
+    /// 押しているキーをすべて離したことにする（ダイレクト演奏の音も止める。モードはそのまま）
+    fn focus_lost(&mut self) {
+        self.shift_pressed = false;
+        self.ctrl_pressed = false;
+        let msg = self.direct.focus_lost();
+        self.cmd.sndr.send_msg_to_elapse(ElpsMsg::Direct(msg));
+        if self.riten_sent {
+            self.cmd.set_riten(0); // Normal
+            self.riten_sent = false;
         }
     }
     fn exclusion_condition(&self, c: &char) -> bool {
         c.is_ascii() && // ASCII 以外を除外（入力行は ASCII だけを扱う）
         !c.is_control() && // 制御文字を除外
         ((*c != ' ') || !self.shift_pressed) && // Shift+Space を除外
-        !self.ctrl_pressed // Ctrl 押下中は除外
+        !self.ctrl_pressed && // Ctrl 押下中は除外
+        !self.direct.is_active() // ダイレクト演奏モードの中は除外
     }
     /// 直前の文字が prev_char なら、その2文字（直前の文字と今回の入力）を消して
     /// symbol に差し替える。差し替えたら true を返す。
@@ -382,7 +460,11 @@ impl InputText {
     //*******************************************************************
     /// Log に記録しないコマンドを処理 (例: !q, !load, !clear)
     fn non_logged_command(&mut self, itxt: String, graphmsg: &mut Vec<GraphicMsg>) {
-        if itxt == "!q" || itxt == "!quit" {
+        if itxt == "!dp" || itxt == "!directplay" {
+            // ダイレクト演奏モードに入る（!s などの前方一致より先に見る）
+            self.direct.enter();
+            self.set_answer_line("Direct play mode. Press Esc to exit.".to_string());
+        } else if itxt == "!q" || itxt == "!quit" {
             // The end of the App
             self.cmd.send_quit();
             self.gen_log(0, "".to_string());

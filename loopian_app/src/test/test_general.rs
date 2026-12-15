@@ -733,9 +733,9 @@ fn non_ascii_input_ignored() {
     let mut itxt = InputText::new(txmsg);
     let mut gmsg = Vec::new();
     for ch in ["a", "Œ", "Œ", "b"] {
-        itxt.key_input(KeyInput::Pressed(KeyCode::KeyQ, Some(ch.into())), &mut gmsg);
+        itxt.key_input(KeyInput::Pressed(KeyCode::KeyQ, Some(ch.into()), false), &mut gmsg);
         itxt.key_input(KeyInput::Released(KeyCode::KeyQ), &mut gmsg);
     }
-    itxt.key_input(KeyInput::Pressed(KeyCode::Backspace, None), &mut gmsg);
+    itxt.key_input(KeyInput::Pressed(KeyCode::Backspace, None, false), &mut gmsg);
     assert_eq!(itxt.get_input_text(1000.0, 10.0).0, vec!["a".to_string()]);
 }

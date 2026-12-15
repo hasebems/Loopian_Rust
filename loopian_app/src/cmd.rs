@@ -1,5 +1,6 @@
 pub mod cmd_set;
 pub mod cmdparse;
+pub mod direct_play;
 pub mod input_txt;
 pub mod send_msg;
 pub mod seq_stock;

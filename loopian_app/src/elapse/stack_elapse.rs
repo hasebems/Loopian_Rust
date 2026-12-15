@@ -73,6 +73,15 @@ pub struct ElapseStack {
     key_map: [[i32; (MAX_NOTE_NUMBER - MIN_NOTE_NUMBER + 1) as usize]; MAX_MIDI_CHANNELS],
     limit_for_deb: i32,
     part_ui_old: [bool; MAX_KBD_PART + MAX_VIOLIN_PART],
+    direct_notes: Vec<DirectNote>, // ダイレクト演奏で鳴らしている音
+}
+/// ダイレクト演奏で鳴らしている音
+/// Note Off は、Note On のときに送った音番号・ch で送る（あとで key が変わっても正しい音が止まる）
+struct DirectNote {
+    part: i16,
+    note: u8,      // 受け取った音番号（key を足す前）
+    real_note: u8, // 送った音番号
+    midi_ch: u8,
 }
 //*******************************************************************
 //          Public Method for Elapse Stack Struct
@@ -170,6 +179,7 @@ impl ElapseStack {
             key_map: [[0; (MAX_NOTE_NUMBER - MIN_NOTE_NUMBER + 1) as usize]; MAX_MIDI_CHANNELS],
             limit_for_deb: 0,
             part_ui_old: [false; MAX_KBD_PART + MAX_VIOLIN_PART],
+            direct_notes: Vec::new(),
         }
     }
     pub fn add_elapse(&mut self, elps: Rc<RefCell<dyn Elapse>>) {
@@ -298,7 +308,8 @@ impl ElapseStack {
         self.crnt_time = Instant::now();
 
         // message 受信処理
-        let received = msg.is_ok();
+        // ダイレクト演奏は Elapse の予定を変えないので、入れ直さない
+        let received = matches!(&msg, Ok(m) if !matches!(m, Direct(_)));
         if self.handle_msg(msg) {
             self.send_msg_to_rx(ElpsMsg::Ctrl(MsgCtrl::Quit));
             return true;
@@ -495,6 +506,7 @@ impl ElapseStack {
             Cmp(m0, mv) => self.composition(m0, mv),
             PhrX(m) => self.del_phrase(m),
             CmpX(m) => self.del_composition(m),
+            Direct(m) => self.direct(m),
             _ => (),
         }
     }
@@ -583,6 +595,64 @@ impl ElapseStack {
                 // PCN は Pattern 切り替えに使用する
                 self.send_msg_to_ui(UiMsg::ChangePtn(nt));
             }
+        }
+    }
+    //*******************************************************************
+    //      Direct Play
+    //*******************************************************************
+    const DIRECT_VELOCITY: u8 = 100;
+    fn direct(&mut self, msg: MsgDirect) {
+        match msg {
+            MsgDirect::NoteOn(part, note) => self.direct_note_on(part, note),
+            MsgDirect::NoteOff(part, note) => {
+                if let Some(idx) = self
+                    .direct_notes
+                    .iter()
+                    .position(|d| d.part == part && d.note == note)
+                {
+                    let dn = self.direct_notes.remove(idx);
+                    self.direct_note_off(dn);
+                }
+            }
+            MsgDirect::AllOff => {
+                for dn in std::mem::take(&mut self.direct_notes) {
+                    self.direct_note_off(dn);
+                }
+            }
+        }
+    }
+    fn direct_note_on(&mut self, part: i16, note: u8) {
+        let real_note = note as i32 + self.current_key as i32;
+        if real_note < MIN_NOTE_NUMBER as i32 || real_note > MAX_NOTE_NUMBER as i32 {
+            println!("DirectPlay: => Note Limit Failed!! Num:{}", real_note);
+            return;
+        }
+        let real_note = real_note as u8;
+        let midi_ch = match part as usize {
+            VIOLIN1 => midi_ch(InstPart::Violin1),
+            VIOLIN2 => midi_ch(InstPart::Violin2),
+            _ => midi_ch(InstPart::Kbd),
+        };
+        self.inc_key_map(real_note, Self::DIRECT_VELOCITY, midi_ch);
+        self.direct_midi_out(midi_ch, 0x90, real_note, Self::DIRECT_VELOCITY);
+        self.direct_notes.push(DirectNote {
+            part,
+            note,
+            real_note,
+            midi_ch,
+        });
+    }
+    fn direct_note_off(&mut self, dn: DirectNote) {
+        if self.dec_key_map(dn.real_note, dn.midi_ch) == SameKeyState::Last {
+            self.direct_midi_out(dn.midi_ch, 0x80, dn.real_note, 0x40);
+        }
+    }
+    /// 出力先は Phrase の音（GenericNote::midi_out）と同じ
+    fn direct_midi_out(&mut self, midi_ch: u8, status: u8, num: u8, vel: u8) {
+        if midi_ch == 0 {
+            self.midi_out(status, num, vel);
+        } else {
+            self.midi_out2(status | midi_ch, num, vel);
         }
     }
     //*******************************************************************

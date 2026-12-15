@@ -17,7 +17,7 @@ use bevy::app::{App as BevyApp, Plugin, PreUpdate};
 use bevy::ecs::message::MessageReader;
 use bevy::input::ButtonState;
 use bevy::input::keyboard::KeyboardInput;
-use bevy::window::OnMonitor;
+use bevy::window::{OnMonitor, WindowFocused};
 use nannou::prelude::*;
 use std::env;
 use std::sync::Mutex;
@@ -232,21 +232,31 @@ static KEY_INPUT_QUEUE: Mutex<Vec<KeyInput>> = Mutex::new(Vec::new());
 /// キー入力を受け取るプラグイン
 /// nannou 0.20 の received_character はキーを離したときにも文字を渡すため、
 /// Bevy の KeyboardInput を直接受け取り、押した/離した/文字を順番どおりに渡す
+/// window がアクティブでなくなったことも、キー入力と同じ流れで渡す
 struct KeyInputPlugin;
 impl Plugin for KeyInputPlugin {
     fn build(&self, app: &mut BevyApp) {
         app.add_systems(PreUpdate, collect_key_input);
     }
 }
-fn collect_key_input(mut events: MessageReader<KeyboardInput>) {
+fn collect_key_input(
+    mut events: MessageReader<KeyboardInput>,
+    mut focus: MessageReader<WindowFocused>,
+) {
     let mut queue = KEY_INPUT_QUEUE.lock().unwrap();
     for ev in events.read() {
         queue.push(match ev.state {
-            ButtonState::Pressed => {
-                KeyInput::Pressed(ev.key_code, ev.text.as_ref().map(|t| t.to_string()))
-            }
+            ButtonState::Pressed => KeyInput::Pressed(
+                ev.key_code,
+                ev.text.as_ref().map(|t| t.to_string()),
+                ev.repeat,
+            ),
             ButtonState::Released => KeyInput::Released(ev.key_code),
         });
+    }
+    // アクティブでなくなるのは、そのフレームのキー入力のあと
+    if focus.read().any(|ev| !ev.focused) {
+        queue.push(KeyInput::FocusLost);
     }
 }
 fn read_key_input(model: &mut Model) {

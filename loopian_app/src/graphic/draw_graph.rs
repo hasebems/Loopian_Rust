@@ -554,7 +554,9 @@ impl Graphic {
         let base_y = bottom_y + line_h / 2.0 + LETTER_MARGIN_Y - line_h / 2.0;
 
         // プロンプトの描画（最上行に揃える）
-        let prompt_txt: &str = &(get_part_txt(itxt.get_input_part()).to_string() + ">");
+        // ダイレクト演奏モードの中は `R1-` のように表示する
+        let prompt_mark = if itxt.is_direct_mode() { "-" } else { ">" };
+        let prompt_txt: &str = &(get_part_txt(itxt.get_input_part()).to_string() + prompt_mark);
         let txt_color = self.get_text_color(true);
         for (i, c) in prompt_txt.chars().enumerate() {
             draw.text(&c.to_string())

@@ -471,6 +471,10 @@ impl SeqDataStock {
         self.bpm = bpm;
         self.recombine_phr_all();
     }
+    /// そのパートの base_note（`oct` で変わる）
+    pub fn get_base_note(&self, part: usize) -> i32 {
+        self.pdt[ptnum(part)][0].base_note
+    }
     pub fn change_oct(&mut self, oct: i32, relative: bool, part: usize) -> bool {
         let mut update = false;
         let new_bd: i32;

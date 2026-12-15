@@ -182,6 +182,10 @@ impl LoopianCmd {
     pub fn get_input_part(&self) -> usize {
         self.input_part
     }
+    /// 入力パートの base_note（`oct` で変わる）
+    pub fn get_input_base_note(&self) -> i32 {
+        self.dtstk.get_base_note(self.input_part)
+    }
     pub fn get_path(&self) -> Option<String> {
         self.path.clone()
     }
