@@ -22,7 +22,7 @@ use crate::elapse::tickgen::CrntTick;
 //*******************************************************************
 pub struct BrokenPattern {
     id: ElapseId,
-    priority: u32,
+    priority: ElapsePriority,
 
     ptn_amp: Amp,
     ptn_each_dur: i32,
@@ -273,7 +273,7 @@ impl Elapse for BrokenPattern {
         self.id
     }
     /// priority を得る
-    fn prio(&self) -> u32 {
+    fn prio(&self) -> ElapsePriority {
         self.priority
     }
     /// 次に呼ばれる時点を返す

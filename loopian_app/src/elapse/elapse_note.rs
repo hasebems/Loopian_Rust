@@ -94,7 +94,7 @@ impl NoteType for ViolinNoteType {}
 //*******************************************************************
 pub struct GenericNote<T: NoteType> {
     id: ElapseId,
-    priority: u32,
+    priority: ElapsePriority,
 
     note_num: u8,
     velocity: u8,
@@ -256,7 +256,7 @@ impl<T: NoteType> Elapse for GenericNote<T> {
         self.id
     }
     /// priority を得る
-    fn prio(&self) -> u32 {
+    fn prio(&self) -> ElapsePriority {
         self.priority
     }
     /// 次に呼ばれる時点を返す

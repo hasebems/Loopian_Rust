@@ -34,7 +34,7 @@ struct NoteStock(Option<Rc<RefCell<dyn Elapse>>>, u8, u8); // 0:note, 1:real_not
 
 pub struct Flow {
     id: ElapseId,
-    priority: u32,
+    priority: ElapsePriority,
 
     old_msr_tick: CrntTick,
     note_stock: Vec<NoteStock>,
@@ -312,7 +312,7 @@ impl Elapse for Flow {
         self.id
     }
     /// priority を得る
-    fn prio(&self) -> u32 {
+    fn prio(&self) -> ElapsePriority {
         self.priority
     }
     /// 次に呼ばれる時点を返す

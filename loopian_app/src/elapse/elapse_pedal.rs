@@ -17,7 +17,7 @@ use crate::common::lpnlib::*;
 //*******************************************************************
 pub struct Damper {
     id: ElapseId,
-    priority: u32,
+    priority: ElapsePriority,
     position: u8,
     damper_started: bool,
     destroy: bool,
@@ -67,7 +67,7 @@ impl Elapse for Damper {
         self.id
     }
     /// priority を得る
-    fn prio(&self) -> u32 {
+    fn prio(&self) -> ElapsePriority {
         self.priority
     }
     /// 次に呼ばれる時点を返す
@@ -184,7 +184,7 @@ impl PedalLoopPos {
 //*******************************************************************
 pub struct PedalPart {
     id: ElapseId,
-    priority: u32,
+    priority: ElapsePriority,
     during_play: bool,
     start_flag: bool,     // start 直後（開始ののりしろの間）の process で何もしない
     begin_at_start: bool, // 鳴らし始める小節の頭で、ループを始める
@@ -409,7 +409,7 @@ impl Elapse for PedalPart {
     fn id(&self) -> ElapseId {
         self.id
     } // id を得る
-    fn prio(&self) -> u32 {
+    fn prio(&self) -> ElapsePriority {
         self.priority
     } // priority を得る
     fn next(&self) -> (NextTick, bool) {

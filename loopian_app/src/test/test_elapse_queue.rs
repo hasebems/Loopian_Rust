@@ -14,7 +14,7 @@ use crate::elapse::tickgen::CrntTick;
 
 struct Fake {
     next: NextTick,
-    prio: u32,
+    prio: ElapsePriority,
     floating: bool,
     destroy: bool,
 }
@@ -26,7 +26,7 @@ impl Elapse for Fake {
             elps_type: ElapseType::TpNote,
         }
     }
-    fn prio(&self) -> u32 {
+    fn prio(&self) -> ElapsePriority {
         self.prio
     }
     fn next(&self) -> (NextTick, bool) {
@@ -94,7 +94,7 @@ impl World {
     }
     /// 前の pick_up_first と同じ選び方
     fn pick_ref(&self, crnt: &CrntTick) -> Option<u64> {
-        let mut first: Option<(AbsTick, u32, u64)> = None;
+        let mut first: Option<(AbsTick, ElapsePriority, u64)> = None;
         for (seq, e) in self.elps.iter() {
             let e = e.borrow();
             if e.destroy {

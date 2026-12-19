@@ -70,7 +70,7 @@ struct AmpTransition {
 //*******************************************************************
 pub struct PhraseLoop {
     id: ElapseId,
-    priority: u32,
+    priority: ElapsePriority,
 
     phrase: Vec<PhrEvt>,
     analys: Vec<AnaEvt>,
@@ -503,7 +503,7 @@ impl Elapse for PhraseLoop {
         self.id
     }
     /// priority を得る
-    fn prio(&self) -> u32 {
+    fn prio(&self) -> ElapsePriority {
         self.priority
     }
     /// 次に呼ばれる時点を返す

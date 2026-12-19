@@ -8,7 +8,7 @@ use std::cmp::{Ordering, Reverse};
 use std::collections::BinaryHeap;
 use std::rc::Rc;
 
-use super::elapse_base::{Elapse, NextTick};
+use super::elapse_base::{Elapse, ElapsePriority, NextTick};
 use super::meter_map::AbsTick;
 use super::tickgen::CrntTick;
 
@@ -19,12 +19,12 @@ use super::tickgen::CrntTick;
 /// seq は ElapseStack に入れた順の番号で、同じ時点・同じ優先度のときの順番になる
 pub struct Sched {
     tick: AbsTick,
-    prio: u32,
+    prio: ElapsePriority,
     pub seq: u64,
     pub elps: Rc<RefCell<dyn Elapse>>,
 }
 impl Sched {
-    fn key(&self) -> (AbsTick, u32, u64) {
+    fn key(&self) -> (AbsTick, ElapsePriority, u64) {
         (self.tick, self.prio, self.seq)
     }
 }

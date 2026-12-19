@@ -7,14 +7,17 @@ use super::meter_map::AbsTick;
 use super::stack_elapse::ElapseStack;
 use super::tickgen::CrntTick;
 
-// Timing Priority(pri) 数値が小さいほど優先度が高い（同じtickなら先に再生される）
-pub const _PRI_NONE: u32 = 1000;
-pub const PRI_PART: u32 = 100;
-pub const PRI_FLOW: u32 = 200;
-pub const PRI_PHR_LOOP: u32 = 300;
-pub const PRI_DYNPTN: u32 = 350;
-pub const PRI_NOTE: u32 = 400;
-pub const PRI_DMPR: u32 = 500;
+/// Timing Priority(pri) 数値が小さいほど優先度が高い（同じtickなら先に再生される）
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub struct ElapsePriority(u32);
+
+pub const _PRI_NONE: ElapsePriority = ElapsePriority(1000);
+pub const PRI_PART: ElapsePriority = ElapsePriority(100);
+pub const PRI_FLOW: ElapsePriority = ElapsePriority(200);
+pub const PRI_PHR_LOOP: ElapsePriority = ElapsePriority(300);
+pub const PRI_DYNPTN: ElapsePriority = ElapsePriority(350);
+pub const PRI_NOTE: ElapsePriority = ElapsePriority(400);
+pub const PRI_DMPR: ElapsePriority = ElapsePriority(500);
 
 #[derive(Debug, PartialEq, Eq, Copy, Clone)]
 pub enum ElapseType {
@@ -55,7 +58,7 @@ pub trait Elapse {
     #[allow(dead_code)]
     fn id(&self) -> ElapseId;
     /// priority を得る
-    fn prio(&self) -> u32;
+    fn prio(&self) -> ElapsePriority;
     /// 次に呼ばれる時点を返す(bool:trueは、Floating Tickを意味する)
     fn next(&self) -> (NextTick, bool);
     /// User による start/play 時にコールされる at:開始小節の頭

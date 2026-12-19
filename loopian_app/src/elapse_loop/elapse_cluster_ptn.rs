@@ -21,7 +21,7 @@ use crate::elapse_loop::floating_tick::FloatingTick;
 //*******************************************************************
 pub struct ClusterPattern {
     id: ElapseId,
-    priority: u32,
+    priority: ElapsePriority,
 
     ptn_min_nt: i16,
     ptn_amp: Amp,
@@ -289,7 +289,7 @@ impl Elapse for ClusterPattern {
         self.id
     }
     /// priority を得る
-    fn prio(&self) -> u32 {
+    fn prio(&self) -> ElapsePriority {
         self.priority
     }
     /// 次に呼ばれる時点を返す

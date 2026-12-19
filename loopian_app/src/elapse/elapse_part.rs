@@ -28,7 +28,7 @@ pub struct PartBasicPrm {
 //*******************************************************************
 pub struct Part {
     id: ElapseId,
-    priority: u32,
+    priority: ElapsePriority,
 
     inst_part: InstPart,
     during_play: bool,
@@ -169,7 +169,7 @@ impl Elapse for Part {
         self.id
     }
     /// priority を得る
-    fn prio(&self) -> u32 {
+    fn prio(&self) -> ElapsePriority {
         self.priority
     }
     /// 次に呼ばれる時点を返す（次の小節頭と、Phrase Loop の次の判断の時点の早いほう）
