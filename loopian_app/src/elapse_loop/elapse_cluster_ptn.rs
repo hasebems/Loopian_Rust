@@ -214,7 +214,7 @@ impl ClusterPattern {
                 ntlist.truncate(max_vce);
             }
             std::cmp::Ordering::Greater => {
-                // 最大発音数が少ない場合は、最大発音数までにする
+                // 構成音が足りないとき、最低音 +12 を1音だけ足す
                 ntlist.push(ntlist[0] + 12);
             }
             std::cmp::Ordering::Equal => {}
@@ -319,7 +319,7 @@ impl Elapse for ClusterPattern {
             return;
         }
 
-        // crnt_ を記譜上の小節数に変換し、その後 elapsed_tick を計算する
+        // crnt_ を記譜上の小節数に変換
         let ntcrnt_ = self.flt.convert_to_notational(crnt_);
 
         if ntcrnt_.msr > self.notational_msr || ntcrnt_.tick_in_msr >= self.end_tick {

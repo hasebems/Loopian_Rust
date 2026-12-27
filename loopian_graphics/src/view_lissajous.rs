@@ -76,10 +76,10 @@ impl GenerativeView for Lissajous {
         // どの音程でも一定程度の位相差を持たせる
         let pnt = (nt as u8).clamp(MIN_NOTE_NUMBER, MAX_NOTE_NUMBER) as f32;
         if pnt > 60.0 {
-            // C4 以上 -> 68..100
+            // C4 より上 -> 53..100
             self.phase_target += PI * (pnt - (MAX_NOTE_NUMBER as f32 - 100.0)) / 100.0;
         } else {
-            // C4 未満 -> -61..-100
+            // C4 以下 -> -61..-100
             self.phase_target += PI * (pnt - (MIN_NOTE_NUMBER as f32 + 100.0)) / 100.0;
         }
     }

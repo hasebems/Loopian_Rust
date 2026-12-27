@@ -452,7 +452,7 @@ impl PhraseLoop {
     fn set_broken(&mut self, crnt_: &CrntTick, mut ev: BrkPatternEvt, estk: &mut ElapseStack) {
         let tk = self.ptn_msr(&mut ev.tick, estk.tg().meter_map());
         let ptn: Rc<RefCell<dyn Elapse>> = BrokenPattern::new(
-            crnt_.msr as u32, //  read pointer
+            crnt_.msr as u32, //  小節番号
             self.id.sid,      //  loop.sid -> note.pid
             self.id.pid,      //  part
             self.keynote,

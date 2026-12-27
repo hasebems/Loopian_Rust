@@ -13,7 +13,7 @@ use std::collections::VecDeque;
 //*******************************************************************
 pub struct RainEffect {
     mode: GraphMode,
-    lines: VecDeque<(Point2, Point2, f32, f32)>, // (start, end, alpha)
+    lines: VecDeque<(Point2, Point2, f32, f32)>, // (start, end, alpha, strongness)
     last_time: f32,
     rain_dencity: f32, // 0.1 - 1.0
     counter: i32,
@@ -107,7 +107,6 @@ impl GenerativeView for RainEffect {
     }
 
     fn note_on(&mut self, _nt: i32, vel: i32, _pt: i32, _tm: f32) {
-        // No specific behavior for note_on in this effect
         let diff = 1.0 - self.rain_dencity;
         self.rain_dencity = 1.0 - diff * (1.0 - 0.5 * ((vel as f32) / 127.0));
         self.update_rate();
@@ -120,7 +119,7 @@ impl GenerativeView for RainEffect {
     fn disp(
         &self,
         draw: Draw,
-        _crnt_time: f32, //  const FPS(50msec) のカウンター
+        _crnt_time: f32, // 起動からの時間
         _rs: Resize,
     ) {
         let md = if self.mode == GraphMode::Light {
@@ -134,7 +133,7 @@ impl GenerativeView for RainEffect {
             draw.line()
                 .start(*start)
                 .end(endr)
-                .color(md.with_alpha(alpha.clamp(0.0, 1.0))); // Changed color to white
+                .color(md.with_alpha(alpha.clamp(0.0, 1.0))); // Changed color to white/Grey
 
             // Add an ellipse outline at the end of the line to simulate rain hitting the ground
             draw.ellipse()

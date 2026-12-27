@@ -354,7 +354,7 @@ impl SeqDataStock {
     }
     /// 共有 Variation ストアの内容を、指定パートの `pdt[ptnum][vari]` に
     /// (そのパート固有の base_note と、`@n=` を入力したときの拍子で)複合・再構成する。
-    /// Composition 側で `{X/@n}` が指定された時点で呼ばれる。
+    /// Composition 側で `{X@n}` が指定された時点で呼ばれる。
     /// 反映できた(=呼び出し元が elapse へ送るべき)場合に true を返す。
     pub fn sync_common_variation_to_part(&mut self, part: usize, vari: usize) -> bool {
         if vari == 0 || vari >= self.common_vari.len() || self.common_vari[vari].0.is_empty() {
@@ -398,7 +398,7 @@ impl SeqDataStock {
             self.common_vari_subscribers[vari].clone()
         }
     }
-    /// `!clear` 等、全データ消去時に共有 Variation ストアと購読情報も消去する。
+    /// 全データ消去時に共有 Variation ストアと購読情報も消去する。
     pub fn clear_common_variation(&mut self) {
         for (v, _) in self.common_vari.iter_mut() {
             v.clear();
@@ -681,7 +681,7 @@ impl DataStock for PhraseDataStock {
             self.meter.tick_for_onemsr,
         );
         if resend.unwrap_or(true) && !rcmb.do_loop {
-            // do_loop が false の場合は、再生しない
+            // do_loop が false の場合は、再送のときだけ再生しない
             #[cfg(feature = "verbose")]
             println!("do_loop is false, not updating phrase data.");
             self.send_enable = false;

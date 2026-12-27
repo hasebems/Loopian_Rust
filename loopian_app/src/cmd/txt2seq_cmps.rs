@@ -72,7 +72,7 @@ const CHORD_TABLE: &[ChordTable] = &[
     ChordTable {name: "blues",  table: &BLUES,},
     ChordTable {name: "Err",    table: &ERR,},
     ChordTable {name: "None",   table: &NONE,},
-    ChordTable {name: "LPEND",  table: &NONE,}, // elapse では、再生が止まる
+    ChordTable {name: "LPEND",  table: &NONE,},
 ];
 
 pub const NO_LOOP: i16 = (CHORD_TABLE.len() - 1) as i16;
@@ -222,7 +222,7 @@ pub fn is_movable_scale(mut idx_num: i16, root: i16) -> (bool, i16) {
 //          complement_composition
 //*******************************************************************
 pub fn complement_composition(input_text: Vec<String>) -> Option<Vec<String>> {
-    // 1. {} を抜き出し、２つ分の brackets を Vec に入れて戻す
+    // 1. {} の中身を String で返す
     if let Some(cd) = divide_brace(&input_text) {
         // 2. 重複補填と ',' で分割
         let cmps_vec = fill_omitted_chord_data(cd);

@@ -18,7 +18,7 @@ pub struct MidiTx {
 }
 
 impl MidiTx {
-    // Port が二つとも見つからなければ、コネクトできなければエラーメッセージを返す
+    // 一つもつながらなければ、エラーメッセージを返す
     pub fn connect() -> (Self, Option<String>) {
         let mut this = MidiTx {
             tx_available: false,
@@ -29,7 +29,7 @@ impl MidiTx {
             connection_ext_loopian: None,
         };
 
-        // Get an output port (read from console if multiple are available)
+        // Get an output port
         let out_ports;
         match MidiOutput::new("Loopian_tx") {
             Ok(driver) => {

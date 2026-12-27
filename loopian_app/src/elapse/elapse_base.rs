@@ -61,7 +61,7 @@ pub trait Elapse {
     fn prio(&self) -> ElapsePriority;
     /// 次に呼ばれる時点を返す(bool:trueは、Floating Tickを意味する)
     fn next(&self) -> (NextTick, bool);
-    /// User による start/play 時にコールされる at:開始小節の頭
+    /// User による start/play 時にコールされる at:開始ののりしろの分だけ前の位置
     fn start(&mut self, at: AbsTick);
     /// User による stop 時にコールされる
     fn stop(&mut self, estk: &mut ElapseStack);

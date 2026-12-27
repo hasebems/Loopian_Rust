@@ -375,7 +375,6 @@ impl ElapseStack {
             self.destroy_finished_elps();
         }
 
-        // play 中でなければ return
         false
     }
     fn analyze_fine_msrtop(&mut self, fine_type: FineType, crnt_: &mut CrntTick) {
@@ -418,7 +417,7 @@ impl ElapseStack {
         #[cfg(feature = "verbose")]
         println!("  All Elapse Obj. Num: {:?}", self.elapse_vec.len());
 
-        // 小節先頭ならば、beat/bpm のイベント調査
+        // 小節先頭ならば、拍子の変更を確認
         self.limit_for_deb = 0;
         // change beat event
         if self.tg.change_meter_at_msrtop() {
@@ -438,7 +437,6 @@ impl ElapseStack {
         let mut debcnt = 0;
         while let Some(sched) = self.queue.pick_up_first(crnt_) {
             let felps = Rc::clone(&sched.elps);
-            // 現在の時点までのイベントを持つ obj を返す
             #[cfg(feature = "verbose")]
             {
                 let et = felps.borrow().id();
@@ -453,7 +451,7 @@ impl ElapseStack {
             self.schedule(sched.seq, Rc::clone(&felps));
             debcnt += 1;
             if debcnt > 80 {
-                // 50個以上のイベントがあったら、何かがおかしい
+                // 80以上のイベントがあったら、何かがおかしい
                 let mt = self.msr_tick_of(felps.borrow().next().0);
                 println!(
                     "Too many events! cnt: {}, id: {:?}, nmsr: {:?}, ntick: {:?}",
@@ -585,9 +583,9 @@ impl ElapseStack {
                 }
             }
         } else {
-            // 0b/0c ch <from ORBIT>
+            // 0b/0c midi input ch <from ORBIT/QUBIT>
             if (sts & 0xe0) == 0x80 {
-                // 再生中 & Note Message
+                // Note On/Off Message
                 if let Some(flow) = self.get_flow() {
                     flow.borrow_mut().rcv_midi(self, crnt_, sts & 0xf0, nt, vel);
                 }
@@ -982,7 +980,6 @@ impl ElapseStack {
     //*******************************************************************
     fn update_gui_at_msrtop(&mut self) {
         if self.during_play {
-            // key
             self.send_msg_to_ui(UiMsg::NewMeasure);
         }
     }

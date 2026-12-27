@@ -18,7 +18,7 @@ pub fn treat_dyn_ptn(
     pr: &mut PhraseRecombined,
     text: String,   // Dynamic Pattern のテキスト
     base_note: i32, // octave などのセッティング
-    crnt_tick: i32, // 小節内の現在 tick
+    crnt_tick: i32, // フレーズの頭からの tick
 ) -> PhrEvt {
     // Cluster or Arpeggio?
     let mut case_arp = true;
@@ -131,14 +131,14 @@ fn if_arpgio(nt: &str) -> i16 {
     let clsltr = split_by('C', nt.to_string());
     if clsltr.len() > 1 {
         if clsltr[0] == "$Q" {
-            return 1; // Arpeggio
+            return 1; // Arpeggio Quick
         } else if clsltr[0] == "$" {
-            return 2; // Arpeggio Slow
+            return 2; // Arpeggio
         } else if clsltr[0] == "$S" {
-            return 3; // Arpeggio Quick
+            return 3; // Arpeggio Slow
         }
     }
-    0 // Cluster ではない
+    0 // アルペジオ無しの Cluster
 }
 fn calc_dur(durstr: &str) -> i16 {
     let mut dur = 480;
@@ -173,7 +173,7 @@ fn arp_pattern(ptn: &str) -> i16 {
         "u" => 0,
         "d" => 1,
         "ux" => 2,
-        "ud" => 3,
+        "dx" => 3,
         _ => 0,
     }
 }

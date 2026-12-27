@@ -54,7 +54,7 @@ impl GenerativeView for SchoolOfFish {
         }
         self.fishes.retain(|f| f.check_keep(crnt_time));
 
-        // Remove fish that have moved out of the screen
+        // Density の減衰
         self.density *= 0.98;
         if self.density < 1.0 {
             self.density = 1.0;
@@ -70,7 +70,7 @@ impl GenerativeView for SchoolOfFish {
     fn disp(
         &self,
         draw: Draw,
-        crnt_time: f32, //  const FPS(50msec) のカウンター
+        crnt_time: f32, //  起動からの時間
         rs: Resize,
     ) {
         for fish in &self.fishes {
@@ -94,7 +94,7 @@ pub struct Fish {
 }
 impl Fish {
     // 魚の色の明るさを計算
-    // 0.0 - 1.0 の範囲で、魚の真ん中は明るく、両側は暗くなるように設定
+    // 0.0 - 0.25 の範囲で、魚の真ん中は明るく、両側は暗くなるように設定
     // pow関数を使って、より滑らかな変化を実現
     //   for (i, b) in brightness.iter_mut().enumerate() {
     //        *b = if i < FISH_DRAW_STEPS / 2 {
@@ -140,7 +140,7 @@ impl Fish {
     pub fn disp(
         &self,
         draw: &Draw,
-        crnt_time: f32, //  const FPS(50msec) のカウンター
+        crnt_time: f32, //  起動からの時間
         rs: &Resize,
     ) {
         let ofs_time = crnt_time - self.start_time;

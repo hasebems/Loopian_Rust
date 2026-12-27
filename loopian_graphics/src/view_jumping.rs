@@ -103,7 +103,7 @@ impl GenerativeView for Jumping {
     fn disp(
         &self,
         draw: Draw,
-        crnt_time: f32, //  const FPS(50msec) のカウンター
+        crnt_time: f32, //  起動からの時間
         _rs: Resize,
     ) {
         self.obj.iter().for_each(|o| {
@@ -166,7 +166,7 @@ impl JumpingObject {
     fn disp(
         &self,
         draw: &Draw,
-        _crnt_time: f32, //  const FPS(50msec) のカウンター
+        _crnt_time: f32, //  起動からの時間
                          //rs: Resize,     //  ウィンドウサイズ
     ) {
         let y_rad = if self.y_axis < Self::BASE_Y_AXIS + 50.0 {

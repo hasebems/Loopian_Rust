@@ -80,7 +80,7 @@ impl WaterRippleNote {
             para3: (vel * vel / 16384.0), // velは小さい時に薄くするため二乗
             start_time: time,
             mode,
-            elapsed_time: 0.0, // 1.0..DISAPPEAR_TIME+1.0
+            elapsed_time: 0.0, // 0.0..DISAPPEAR_TIME
         }
     }
 }

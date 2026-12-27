@@ -75,19 +75,6 @@ pub fn put_amp_data(exps: &[String]) -> Vec<AnaEvt> {
 
 //*******************************************************************
 /// Beat 分析
-///     - TYPE_BEAT 情報を追加
-///     - 和音の場合は高音のみをそのタイミングに記載
-///     - phr.trns が、TRNS_COM 以外の場合、意図的なのでそのまま atype に入れる
-///     - RPT_HEAD のタイミングは、atype = TRNS_COM (arp_translation()で評価しない)
-///     - 上記以外は、ARP の可能性があるので、atype = NOTHING に書き換える
-// fn analyse_beat()
-//      mtype   TYPE_BEAT
-//      tick
-//      dur
-//      note    note num,      : highest
-//      cnt     note count,    : at same tick
-//              note count が１より大きい時、note num には最も高い音程の音が記録される
-//      atype   NOTHING
 //*******************************************************************
 fn analyse_beat(phr_evts: &[PhrEvt]) -> Vec<AnaEvt> {
     let get_hi = |na: Vec<NoteNum>| -> u8 {
@@ -164,11 +151,7 @@ fn analyse_beat(phr_evts: &[PhrEvt]) -> Vec<AnaEvt> {
     beat_analysis
 }
 //*******************************************************************
-/// analyse_beat() で準備した beat_analysis の後ろに、arpeggio 用の解析データを追記
-//  fn arp_translation()
-//      atype   TRNS_COM / $DIFF:arp / TRNS_PARA
-//       arp:   arpeggio 用 Note変換を発動させる（前の音と連続している）
-//       $DIFF: arp の場合の、前の音との音程の差分
+/// analyse_beat() で準備した beat_analysis の trns をその場で書き換え、ParaRoot を追記する
 //*******************************************************************
 fn arp_translation(beat_analysis: Vec<AnaEvt>, exps: &[String]) -> Vec<AnaEvt> {
     let para = exps.iter().any(|exp| exp == "para()");
@@ -224,7 +207,7 @@ fn arp_translation(beat_analysis: Vec<AnaEvt>, exps: &[String]) -> Vec<AnaEvt> {
                     && crnt_cnt == 1
                     && last_num.abs_diff(crnt_num) < 10
                 {
-                    // 過去＆現在を比較：単音、かつ、ノート適正、差が10半音以内
+                    // 過去＆現在を比較：単音、かつ、ノート適正、差が10半音未満
                     if let NoteNum::Num(crnt_num) = crnt_note {
                         ana.trns = TrnsType::Arp(crnt_num as i16 - last_num as i16); // arp
                     }

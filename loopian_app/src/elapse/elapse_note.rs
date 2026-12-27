@@ -198,7 +198,7 @@ impl<T: NoteType> Note for GenericNote<T> {
         let bpm = estk.tg().get_bpm();
         let meter = estk.tg().get_meter();
         if self.flow {
-            self.duration = meter.0 * (self.tick_for_onemsr / meter.1); // 1小節分
+            self.duration = self.tick_for_onemsr;
         } else {
             self.duration = Self::auto_duration(bpm, meter, self.duration);
         }

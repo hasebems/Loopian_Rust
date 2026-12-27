@@ -396,7 +396,7 @@ impl PhrLoopManager {
         self.reserved_start = None;
         self.new_phrase = false;
         self.del_at = None;
-        self.a_is_gened_last = true; // instance_a を使用
+        self.a_is_gened_last = true;
         self.begin_phr_ev = false;
     }
     pub fn set_turnnote(&mut self, tn: i16) {
@@ -540,10 +540,8 @@ impl PhrLoopManager {
         }
     }
 
-    /// 振幅遷移を設定: 1小節かけて段階的に到達
+    /// 振幅遷移を設定: 現在の tick から小節終わりまで
     fn set_amp_with_transition(&self, target_amp: i16, modifier: i16, crnt_: &CrntTick) {
-        // dyn(<f), dyn(>p) の遷移は、1小節（tick_for_onemsr）かけて実行
-        // phraseサイズに関わらず常に最大1小節分の遷移期間を確保
         let end_tick = crnt_.tick_for_onemsr - 1;
 
         // 条件判定：

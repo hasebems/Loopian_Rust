@@ -121,7 +121,7 @@ impl GenerativeView for BeatLissa {
     fn disp(
         &self,
         draw: Draw,
-        tm: f32, //  const FPS(50msec) のカウンター
+        tm: f32, //  起動からの時間
         rs: Resize,
     ) {
         //  Beat Object の描画
@@ -207,7 +207,7 @@ impl BeatObj for BeatLissaObj {
     fn disp(
         &self,
         draw: Draw,
-        _crnt_time: f32, //  const FPS(50msec) のカウンター
+        _crnt_time: f32, //  起動からの時間
         _rs: Resize,     //  ウィンドウサイズ
     ) {
         let num = self.polyline.len();

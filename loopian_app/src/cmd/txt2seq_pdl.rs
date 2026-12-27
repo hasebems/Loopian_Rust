@@ -18,7 +18,6 @@ pub fn complement_pedal(input_text: String) -> Vec<String> {
             dt.pop();
             dt += "LPEND";
         }
-        // `!` が見つかったら、直後に `/` を挿入（全ての `!` に対して）
         // let modified_text = inner_text.replace("!", "!/");
         let mut parts = dt
             .split("/")

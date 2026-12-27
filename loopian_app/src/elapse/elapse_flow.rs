@@ -21,12 +21,10 @@ use crate::elapse_loop::note_translation::*;
 //*******************************************************************
 //  動作イメージ
 //  ・elapse object であると同時に、Part にも集約される
-//  ・Part から、制御命令（生成・消滅）、MIDI Inメッセージを受け取る
-//      Part は、ElapseStack から、MIDI In メッセージを受け取る
-//
+//  ・Part から、制御命令（生成・消滅）を受け取る
 //  ・MIDI In は 90 nn vv / 80 nn vv のみ。nn の等しいものが対となる
-//      0  -  95 : 触った位置(MIDI In)
-//      0  -  71 : 対応するノート番号
+//      0  -  95  : 触った位置(MIDI In)
+//      36 -  107 : 対応するノート番号
 //
 
 pub const TICK_RESOLUTION: i32 = 120;
@@ -127,7 +125,6 @@ impl Flow {
             v
         };
         if !self.during_play {
-            // ORBIT 自身の Pattern が鳴っていない時
             if self.translation_tbl != NO_TABLE {
                 let mut real_note = Self::note_appropriate(locate as i16);
                 real_note = translate_note_com(0, self.translation_tbl, real_note);
@@ -139,7 +136,7 @@ impl Flow {
             } else if (4..92).contains(&locate) {
                 // locate >= 4 && locate < 92
                 // 外部から Chord 情報が来ていない時
-                // 3->21 A0, 90->108 C8
+                // 4->22 A#0, 91->109 C#8
                 estk_.midi_out_flow(status, locate + 18, org_vel);
             }
         } else {

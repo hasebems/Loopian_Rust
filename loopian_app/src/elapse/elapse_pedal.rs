@@ -248,7 +248,6 @@ impl PedalPart {
         estk.add_elapse(Rc::clone(&dmpr));
     }
     /// 1小節分の Damper Event を生成する。小節頭でコールされる
-    /// 返り値: (Damper Event List, 次の Tick)
     fn gen_damper_events_in_msr(&mut self, crnt_: &CrntTick, estk: &mut ElapseStack) {
         let (tick_for_onemsr, tick_for_onebeat) = estk.tg().get_beat_tick();
         let beat_num: usize = (tick_for_onemsr / tick_for_onebeat) as usize;

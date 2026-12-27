@@ -73,10 +73,10 @@ pub struct TickGen {
     bpm_stock: i16,       // change bpm で BPM を変えた直後の値
     origin_time: Instant, // start 時の絶対時間
     meter_map: MeterMap,  // 絶対 tick と小節・拍の目盛り
-    base_tick: AbsTick,   // tick 計測の基準点（小節頭）
+    base_tick: AbsTick,   // tick 計測の基準点（小節頭よりのりしろ分前）
     tick_from_base: f64,  // base_tick からの経過 tick 数（elastic 適用前）
     crnt_tick: AbsTick,   // 現在の絶対 tick（elastic 適用後）
-    crnt_msr: i32,        // start からの小節数（最初の小節からイベントを出すため、-1初期化)
+    crnt_msr: i32,        // 小節番号（最初の小節からイベントを出すため、-1初期化)
     start_top: AbsTick,   // 鳴らし始める小節の頭（start で決める。その前は開始ののりしろ）
     crnt_tick_inmsr: i32, // 現在の小節内の tick 数
     crnt_time: Instant,   // 現在の時刻
@@ -196,7 +196,7 @@ impl TickGen {
     pub fn set_fermata(&mut self) {
         self.bpm_stock = 0;
     }
-    /// type: 0: Flat, 1: Ballade, 3: Upbeat
+    /// type: 0: Flat, 1: Ballade, 2: Swing
     /// depth: 0-10, 0: no effect, 10: max effect
     pub fn change_elastic_param(&mut self, els_type: i16, depth: i16) {
         self.elastic_param.els_type = els_type;
@@ -611,7 +611,7 @@ pub trait Rit {
         prm: RitPrm,         // rit.のパラメータ
     );
 
-    // rit 中、定期的に呼ぶ None:rit終了、Some():rit開始時からの積算tick
+    // rit 中、定期的に呼ぶ
     fn calc_tick_rit(
         &mut self,
         crnt_time: Instant, // 現在の時間
@@ -634,7 +634,7 @@ pub struct RitLinear {
     start_tick: i32,
     tick_for_onemsr: i32,
     delta_bpm: i16,     // realtime に rit. で減るテンポ（微分値）
-    delta_tps: f32,     // Tick per sec: tick の時間あたりの変化量、bpm 変化量を８倍した値
+    delta_tps: f32,     // Tick per sec: tick の時間あたりの変化量、bpm 変化量を８倍した値(四分音符が一拍のとき)
     rit_bar: i32,       // rit 受信後、何回小節線をスルーするか
     rit_bar_count: i32, // rit_bar を小節頭で inc.
     last_addup_tick: i32,
@@ -668,7 +668,6 @@ impl Rit for RitLinear {
         self.rit_bar_count = 0;
     }
     fn calc_tick_rit(&mut self, crnt_time: Instant) -> (i32, bool, bool) {
-        // output: self.crnt_msr の更新
         let tick_from_rit_starts = self.calc_addup_tick_rit(crnt_time) + self.start_tick;
         if self.tick_for_onemsr * (self.rit_bar + 1) < tick_from_rit_starts {
             // reached last bar, and stop rit.
@@ -718,7 +717,7 @@ impl RitLinear {
         self.delta_bpm = (self.delta_tps * start_time / self.bpm2tps) as i16;
         let addup_tick: i32;
         if self.original_bpm as i16 - self.delta_bpm > MINIMUM_TEMPO {
-            // target bpm が MINIMUM_TEMPO 以上
+            // bpm が MINIMUM_TEMPO 以上
             addup_tick = self.t0_addup_tick - (time_to0 * time_to0 * self.delta_tps / 2.0) as i32; // 積算Tickの算出
             self.last_addup_tick = addup_tick;
             self.last_addup_time = crnt_time;

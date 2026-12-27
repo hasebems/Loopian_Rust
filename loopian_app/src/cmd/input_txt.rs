@@ -119,7 +119,7 @@ impl InputText {
                 let (push_part, remain_part) = current.split_at(cut);
                 lines.push(push_part.trim_end().to_string());
 
-                // 残りを次行に回す（必要ならリーダーを付与）
+                // 残りを次行に回す
                 let mut next = String::new();
                 next.push_str(remain_part.trim_start());
 
@@ -424,7 +424,7 @@ impl InputText {
         // space を . に変換
         if self.input_text.chars().any(|x| x == ' ') {
             let itx = self.input_text.clone();
-            self.input_text = itx.replacen(' ', ".", 100); // egui とぶつかり replace が使えない
+            self.input_text = itx.replacen(' ', ".", 100);
         }
     }
     /// 手入力で Enter キーが押された
@@ -585,7 +585,6 @@ impl InputText {
             );
         }
     }
-    /// ロードされたファイルの内容を Elapse Engine に送る
     fn is_fitting_command(ttype: SessionCmdType, onecmd: &str) -> bool {
         let cnd = onecmd.chars().any(|c| c == '[')
             || onecmd.chars().any(|c| c == ']')
@@ -599,6 +598,7 @@ impl InputText {
             _ => true,
         }
     }
+    /// ロードされたファイルの内容を Elapse Engine に送る
     fn send_loaddata_to_elapse(
         &mut self,
         graphmsg: &mut Vec<GraphicMsg>,

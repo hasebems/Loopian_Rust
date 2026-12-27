@@ -231,7 +231,7 @@ impl MidiRxThread {
         } else {
             println!("{:x}-{:x}-{:x} ", msg[0], data1, data2);
         }
-        // midi ch=12,13 のみ受信 (Loopian::ORBIT/CUBIT)
+        // midi ch=12,13, set.midi_input_ch を受信 (Loopian::ORBIT/QUBIT)
         let status = msg[0] & 0xf0;
         let input_ch = msg[0] & 0x0f;
         if input_ch != 0x0b && input_ch != 0x0c && midi_input_ch != input_ch + 1 {

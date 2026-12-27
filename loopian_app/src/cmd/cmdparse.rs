@@ -87,7 +87,7 @@ pub enum CmdKind {
     Unknown,                     // 不明な形式
 }
 
-/// パート文字列を部番号に変換する純関数
+/// パート文字列をパート番号に変換する純関数
 pub fn detect_part(part_str: &str) -> Option<usize> {
     match part_str {
         "left1" | "L1" => Some(LEFT1),
@@ -124,7 +124,7 @@ fn get_part_num(part_str: &str) -> Result<Vec<usize>, CmdError> {
     Ok(part_num)
 }
 
-/// 入力テキストと token 列からコマンド種別を判定する純関数
+/// token 列からコマンド種別を判定する純関数
 pub fn classify_cmd(tokens: &[String]) -> CmdKind {
     if tokens.is_empty() {
         return CmdKind::Unknown;
@@ -145,7 +145,7 @@ pub fn classify_cmd(tokens: &[String]) -> CmdKind {
             if let Ok(part_num) = get_part_num(first_token) {
                 CmdKind::PartWithPayload(part_num)
             } else {
-                CmdKind::Unknown // 仮の値、実際の値は後で決定
+                CmdKind::Unknown
             }
         }
         _ if detect_part(first_token).is_some() => CmdKind::PartSelect,
@@ -762,8 +762,7 @@ impl LoopianCmd {
             "rit. has started!".to_string()
         }
     }
-    /// ElapseStack が実際に stop したタイミングで、UiMsg::TickUi 経由の
-    /// 通知を受けて during_play を同期させる
+    /// ElapseStack の UiMsg::TickUi 通知を受けるたびに during_play を同期させる
     pub fn set_during_play(&mut self, playing: bool) {
         self.during_play = playing;
     }

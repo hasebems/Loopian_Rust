@@ -71,7 +71,7 @@ impl GenerativeView for WaveStick {
     fn disp(
         &self,
         draw: Draw,
-        _crnt_time: f32, //  const FPS(50msec) のカウンター
+        _crnt_time: f32, //  起動からの時間
         rs: Resize,
     ) {
         //let rect = app.window_rect();

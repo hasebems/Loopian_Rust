@@ -284,7 +284,7 @@ impl Graphic {
         self.apply_graphic_msg(guiev, crnt_time, &msg);
     }
     fn update_scroll_text(&mut self, itxt: &InputText) {
-        // generating max_lines_in_window, and updating self.top_scroll_line
+        // generating max_lines_in_window, and updating self.top_visible_line
         let scroll_texts = itxt.get_scroll_lines();
         let total_lines = scroll_texts.len();
         let mut top_visible_line = self.top_visible_line;

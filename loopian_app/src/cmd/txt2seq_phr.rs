@@ -16,7 +16,7 @@ pub fn complement_phrase(input_text: Vec<String>, cluster_word: &str) -> Box<Phr
     // 1. 分割済みメッセージから [] 内と関数チェーンを抽出
     pc.set_note_and_exp_from_msg(&input_text);
 
-    // 2. 音符情報はさらに : で分割、auftaktの展開、装飾音符の分離
+    // 2. 音符情報はさらに : で分割、auftaktの展開
     let ntdiv = split_by(':', pc.note_str.clone());
     pc.divide_atrb(ntdiv.clone());
 
@@ -24,7 +24,7 @@ pub fn complement_phrase(input_text: Vec<String>, cluster_word: &str) -> Box<Phr
     pc.divide_arrow_bracket();
     pc.note_str = pc.note_str.replace('c', cluster_word);
 
-    // 4. ,| 重複による休符指示の補填、()内の ',' を '_' に変換。音符のVector化
+    // 4. ,| 重複による休符指示の補填、()内の ',' を '@' に変換。音符のVector化
     pc.fill_omitted_note_data();
     pc.note_info = split_by(',', pc.note_str.clone());
 
@@ -394,7 +394,7 @@ pub fn recombine_to_internal_format(
             // complement時に入れた、繰り返しを表す特殊マーク$
             let nt_data = PhrEvt::Info(InfoEvt::gen_repeat(crnt_tick as i16));
             pr.rcmb.push(nt_data);
-            pr.last_nt = 0; // closed の判断用の前Noteの値をクリアする -> 繰り返し最初の音のオクターブが最初と同じになる
+            pr.last_nt = 0; // closer の判断用の前Noteの値をクリアする -> 繰り返し最初の音のオクターブが最初と同じになる
         } else if txt2seq_dp::available_for_dp(&note_text) {
             // Dynamic Pattern
             let mut ca_ev =
@@ -553,7 +553,7 @@ impl PhraseRecombined {
         self.msr += 1;
         self.msr
     }
-    /// カンマで区切られた単位の文字列を解析し、ノート番号、tick、velocity を確定する
+    /// カンマで区切られた単位の文字列を解析し、ノート番号、tick、音量の差分を確定する
     fn break_up_nt_dur_vel(
         &mut self,
         note_text: String, // 分析対象のテキスト
@@ -584,7 +584,7 @@ impl PhraseRecombined {
         let ntext5 = format!("{}{}", oct, ntext4); // +-の再結合
         let notes_vec = split_notes(ntext5.clone());
 
-        // 階名への変換
+        // 階名から Note 番号への変換
         let mut notes: Vec<NoteNum> = Vec::new();
         let mut next_last_nt = self.last_nt;
         let mut first_note: Option<i32> = None; // 和音の最初の音程を記録するため
@@ -626,7 +626,7 @@ impl PhraseRecombined {
         } else if notes.len() > 1
             && let Some(first_note_val) = first_note
         {
-            // Upcloser + 和音の時、最低音を next_last_nt とする
+            // Closer/Upcloser + 和音の時、最初の音を next_last_nt とする
             next_last_nt = first_note_val;
         }
         self.last_nt = next_last_nt; // 次回の音程の上下判断のため
@@ -765,7 +765,6 @@ fn add_base_and_doremi(base_note: i32, doremi: i32) -> NoteNum {
     }
     let mut base_pitch = doremi;
     if doremi < NO_MIDI_VALUE as i32 {
-        // special meaning ex. NO_NOTE
         base_pitch = base_note + doremi;
     }
     NoteNum::Num(base_pitch as u8)

@@ -46,7 +46,7 @@ impl GenerativeView for GraphicTemplete {
     fn disp(
         &self,
         draw: Draw,
-        crnt_time: f32, //  const FPS(50msec) のカウンター
+        crnt_time: f32, //  起動からの時間
         rs: Resize,
     ) {
         // 原点
@@ -80,7 +80,7 @@ impl NoteObj for GraphicNoteTemplete {
     fn disp(
         &self,
         draw: Draw,
-        crnt_time: f32, //  const FPS(50msec) のカウンター
+        crnt_time: f32, //  起動からの時間
         rs: Resize,     //  ウィンドウサイズ
     ) {
     }
@@ -105,7 +105,7 @@ impl BeatObj for GraphicBeatTemplete {
     fn disp(
         &self,
         draw: Draw,
-        crnt_time: f32, //  const FPS(50msec) のカウンター
+        crnt_time: f32, //  起動からの時間
         rs: Resize,     //  ウィンドウサイズ
     ) {
     }

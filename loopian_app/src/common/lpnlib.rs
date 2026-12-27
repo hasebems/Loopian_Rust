@@ -97,7 +97,7 @@ pub const RIGHT2: usize = PtName::Right2 as usize;
 pub const MAX_LEFT_PART: usize = LEFT2 + 1;
 pub const MAX_RIGHT_PART: usize = RIGHT2 - LEFT2;
 pub const MAX_KBD_PART: usize = MAX_LEFT_PART + MAX_RIGHT_PART;
-pub const MAX_VARIATION: usize = 10; // normal + vari(1-9) + 1(for measure)
+pub const MAX_VARIATION: usize = 10; // normal + vari(1-9)
 pub const FLOW_PART: usize = PtName::Flow as usize; // Flow part
 pub const MAX_ALL_KBD_PART: usize = PtName::Flow as usize + 1; // Flow part included
 pub const DAMPER_PART: usize = PtName::Damper as usize; // Elapse inside Part
@@ -107,7 +107,7 @@ pub const MAX_PEDAL_PART: usize = PtName::Shift as usize + 1 - PtName::Damper as
 pub const VIOLIN1: usize = PtName::Violin1 as usize; // Violin1 part
 pub const VIOLIN2: usize = PtName::Violin2 as usize; // Violin2 part
 pub const FLOW_VN_PART: usize = PtName::FlowVn as usize; // Flow Violin part
-pub const MAX_VIOLIN_PART: usize = PtName::Violin2 as usize + 1 - PtName::Violin1 as usize; // Violin1, Violin2, FlowVn
+pub const MAX_VIOLIN_PART: usize = PtName::Violin2 as usize + 1 - PtName::Violin1 as usize; // Violin1, Violin2
 pub const MAX_INST_PART: usize = MAX_KBD_PART + MAX_VIOLIN_PART;
 pub const NONE_NUM: usize = 255;
 pub const MAX_MIDI_CHANNELS: usize = 3;
@@ -156,7 +156,7 @@ pub enum ExpType {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FineType {
     NextBar,       // 次の小節の頭で終了
-    NextBeat(i32), // 次の小節の頭からN拍目で終了
+    NextBeat(i32), // 次の小節の頭から(N+1)拍目で終了
     Next2Bar,      // 次の次の小節の頭で終了
     NextNBar(i32), // N回目の小節の頭で終了 (rit.fine.bar(N) 用)
     WaitForBeat(i32),
@@ -219,10 +219,10 @@ impl NoteEvt {
 pub struct BrkPatternEvt {
     pub tick: i16,      // tick
     pub dur: i16,       // duration
-    pub lowest: i16,    // lowest note number -7..0..7
+    pub lowest: i16,    // lowest note number -7..0..7 + base_note
     pub amp: Amp,       // amplitude
     pub max_count: i16, // max note count: 2-5
-    pub figure: i16,    // figure of arpeggio: u/d/xu/xd(0-3)
+    pub figure: i16,    // figure of arpeggio: u/d/ux/dx(0-3,省略時は4)
     pub each_dur: i16,  // each note's duration
     pub artic: i16,     // 0..100..200[%] staccato/legato
 }
@@ -230,7 +230,7 @@ pub struct BrkPatternEvt {
 pub struct ClsPatternEvt {
     pub tick: i16,      // tick
     pub dur: i16,       // duration
-    pub lowest: i16,    // lowest note number -7..0..7
+    pub lowest: i16,    // lowest note number -7..0..7 + base_note
     pub amp: Amp,       // amplitude
     pub max_count: i16, // max note count: 2-5
     pub arpeggio: i16,  // figure of arpeggio: 0,1-3
@@ -699,7 +699,7 @@ pub enum UiMsg {
     NewBeat(i32),
     BpmUi(i16, i16), // bpm, bpm_rate
     Meter(i32, i32),
-    TickUi(bool, i32, i32, i32), //running, tick_in_beat, beat, msr
+    TickUi(bool, i32, i32, i32), // running, msr, beat, tick
     PartUi(usize, PartUi),       // part_num
     NoteUi(NoteUiEv),
     ChangePtn(u8),
@@ -711,5 +711,5 @@ pub enum UiMsg {
 pub enum InputMode {
     Fixed,    // 階名のオクターブ位置は固定。絶対位置を指定
     Closer,   // +/-がない時、次の階名は近い方のオクターブを選択。遠い方を指示する場合、+/-を使う。
-    Upcloser, // +/-がない時、次の階名は前の音程から1オクターブ上を選択。遠い方を指示する場合、+/-を使う。
+    Upcloser, // +/-がない時、次の階名は前の音程より上で一番近い音を選択。遠い方を指示する場合、+/-を使う。
 }

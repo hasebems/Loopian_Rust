@@ -189,7 +189,7 @@ impl GenerativeView for CircleThread {
     fn disp(
         &self,
         draw: Draw,
-        _crnt_time: f32, //  const FPS(50msec) のカウンター
+        _crnt_time: f32, //  起動からの時間
         _rs: Resize,
     ) {
         let bgcolor = match self.mode {

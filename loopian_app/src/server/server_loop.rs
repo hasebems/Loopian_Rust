@@ -60,7 +60,7 @@ impl LoopianServer {
         }
     }
     fn get_pcmsg_from_midi(&mut self, pc_num: u8) {
-        // MIDI PC Message (1-128)
+        // MIDI PC Message (0-127)
         println!("Get Command!: {:?}", pc_num);
         if pc_num < MAX_PATTERN_NUM {
             let fname = format!("{}.lpn", pc_num);

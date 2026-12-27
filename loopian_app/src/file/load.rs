@@ -45,7 +45,6 @@ impl LoadBuffer {
             Ok(content) => {
                 for line in content.lines() {
                     if line.len() > 1 {
-                        // !rd() 指定、コメント行があれば読み飛ばす
                         let notxt = line[0..2].to_string();
                         if notxt == "//" || notxt == "20" || notxt == "!l" {
                             // コメントでないか、過去の 2023.. が書かれてないか、loadではないか
@@ -54,7 +53,6 @@ impl LoadBuffer {
                     }
                     // ここまで来たら、読み込む行
                     if !line.is_empty() {
-                        // blk指定がなく、ファイル全体をロードする場合
                         self.loaded_text.push(line.to_string());
                     }
                 }
@@ -251,7 +249,6 @@ impl LoadBuffer {
             }
         }
         if next_msr_tick.is_none() {
-            // 0小節目からの再生
             next_msr_tick = Some(MsrTick {
                 msr: LAST,
                 tick: 0,

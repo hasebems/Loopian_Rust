@@ -473,8 +473,7 @@ impl CmpsLoopMediator {
     }
 
     /// 一度 Mediator（仲介者）を通してから、CompositionMap のサービスを利用する
-    /// Not Yet:
-    /// いずれ、未来の小節の情報を取得できるようにする
+    /// いずれ、未来の小節の情報を取得できるようにする (get_damper_ev_map はまだ、get_chord は済)
     /// cmps（現在）か next_cmps（未来）のどちらかを選択する
     pub fn get_damper_ev_map(&self, crnt_: &CrntTick, max_beat: usize) -> Vec<PedalPos> {
         if let Some(ref cmp) = self.cmps {

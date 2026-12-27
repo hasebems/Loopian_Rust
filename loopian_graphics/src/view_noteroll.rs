@@ -66,7 +66,7 @@ impl GenerativeView for NoteRoll {
     fn disp(
         &self,
         draw: Draw,
-        crnt_time: f32, //  const FPS(50msec) のカウンター
+        crnt_time: f32, //  起動からの時間
         rs: Resize,
     ) {
         //  Note Object の描画
@@ -111,7 +111,7 @@ impl NoteObj for NoteRollNote {
     fn disp(
         &self,
         draw: Draw,
-        _crnt_time: f32, //  const FPS(50msec) のカウンター
+        _crnt_time: f32, //  起動からの時間
         rs: Resize,      //  ウィンドウサイズ
     ) {
         //let disappear_time_inv = 1.0 / Self::DISAPPEAR_TIME;
