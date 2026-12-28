@@ -181,15 +181,19 @@ impl Amp {
         }
     }
 }
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NoteLen {
+    pub dur: i16,   // duration
+    pub artic: i16, // 0..100..200[%] staccato/legato
+}
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
 pub struct NoteListEvt {
     pub tick: i16,           // tick
-    pub dur: i16,            // duration
     pub notes: Vec<NoteNum>, // note number
+    pub lens: Vec<NoteLen>,  // 音ごとの長さ（notes と同じ並び。タイで一部の音だけ伸びることがある）
     pub floating: bool,      // true: floating tick, false: not floating
     pub amp: Amp,            // amplitude
     pub trns: TrnsType,      // translation
-    pub artic: i16,          // 0..100..200[%] staccato/legato
 }
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
 pub struct NoteEvt {
@@ -202,15 +206,15 @@ pub struct NoteEvt {
     pub artic: i16,     // 0..100..200[%] staccato/legato
 }
 impl NoteEvt {
-    pub fn from_note_list(list: &NoteListEvt, note: u8) -> Self {
+    pub fn from_note_list(list: &NoteListEvt, note: u8, len: NoteLen) -> Self {
         Self {
             tick: list.tick,
-            dur: list.dur,
+            dur: len.dur,
             note: NoteNum::Num(note),
             floating: list.floating,
             amp: list.amp,
             trns: list.trns,
-            artic: list.artic,
+            artic: len.artic,
         }
     }
 }
@@ -298,7 +302,7 @@ impl PhrEvt {
     pub fn dur(&self) -> i16 {
         match self {
             PhrEvt::Note(e) => e.dur,
-            PhrEvt::NoteList(e) => e.dur,
+            PhrEvt::NoteList(e) => e.lens.iter().map(|l| l.dur).max().unwrap_or(0),
             PhrEvt::BrkPtn(e) => e.dur,
             PhrEvt::ClsPtn(e) => e.dur,
             PhrEvt::Info(e) => e.dur,
@@ -308,7 +312,7 @@ impl PhrEvt {
     pub fn set_dur(&mut self, dur: i16) {
         match self {
             PhrEvt::Note(e) => e.dur = dur,
-            PhrEvt::NoteList(e) => e.dur = dur,
+            PhrEvt::NoteList(e) => e.lens.iter_mut().for_each(|l| l.dur = dur),
             PhrEvt::BrkPtn(e) => e.dur = dur,
             PhrEvt::ClsPtn(e) => e.dur = dur,
             PhrEvt::Info(e) => e.dur = dur,
@@ -338,7 +342,7 @@ impl PhrEvt {
     pub fn set_artic(&mut self, artic: i16) {
         match self {
             PhrEvt::Note(e) => e.artic = artic,
-            PhrEvt::NoteList(e) => e.artic = artic,
+            PhrEvt::NoteList(e) => e.lens.iter_mut().for_each(|l| l.artic = artic),
             PhrEvt::BrkPtn(e) => e.artic = artic,
             PhrEvt::ClsPtn(e) => e.artic = artic,
             _ => {}
@@ -489,6 +493,13 @@ pub enum PhrStart {
     /// 始める小節の頭より tick 前（msr 小節前）に始まっていたものとして、途中から鳴らす
     Past { tick: i32, msr: i32 },
 }
+/// フレーズ先頭のタイ。前のフレーズの最後の音を伸ばす
+#[derive(Default, Clone, Debug, PartialEq, Eq)]
+pub struct HeadTie {
+    pub dur: i32,
+    pub artic: i16,
+    pub notes: Vec<u8>, // 伸ばす音の階名（オクターブを除いた 0..11）。空なら全部の音
+}
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
 pub struct PhrData {
     pub whole_tick: i16,
@@ -497,6 +508,8 @@ pub struct PhrData {
     /// nobar(): 前のフレーズ（自分でも、Variation などの他のフレーズでも）が鳴り終わった直後から始まれる。
     /// false なら小節頭からだけ始まれる（前が鳴り終わったあと、最初の小節頭まで休む）。鍵盤・Violin の Normal だけ
     pub nobar: bool,
+    /// フレーズ先頭のタイ。小節をまたいで続くときは、小節ごとに並べる
+    pub head_ties: Vec<HeadTie>,
     pub evts: Vec<PhrEvt>,
     pub ana: Vec<AnaEvt>,
     pub vari: PhraseAs,
@@ -512,6 +525,7 @@ impl PhrData {
             whole_tick: 0,
             do_loop: true,
             nobar: false,
+            head_ties: Vec::new(),
             evts: Vec::new(),
             ana: Vec::new(),
             vari: PhraseAs::Normal,

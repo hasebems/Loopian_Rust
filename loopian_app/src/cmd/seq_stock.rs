@@ -10,6 +10,12 @@ use super::txt2seq_phr::*;
 use crate::common::lpnlib::*;
 use crate::common::txt_common::*;
 
+/// nobar() を付けずに入力したフレーズで、音が小節からはみ出したときの警告
+/// フレーズは、はみ出した音を小節線で切って受け付ける
+const OVERFLOW_WARNING: &str = "Warning: notes overflow the measure!";
+/// 小節冒頭のタイの音価に `.` を付けたとき（`_h.`）の警告。`.` は無視する
+const TIE_DOT_WARNING: &str = "Warning: '.' after a tie is ignored! Write like _h_h.";
+
 //*******************************************************************
 //          Seq Data Stock Struct
 //*******************************************************************
@@ -402,10 +408,10 @@ impl SeqDataStock {
             Err(PhraseCmdError::InvalidAuftakt)
         }
     }
-    /// 入力したフレーズで、小節からはみ出した音があるか（警告を出すために使う）
-    /// nobar() を付けたものと、繰り返さないフレーズ（`//`）は対象にしない
-    /// はみ出しは音価だけで決まるので、パートの音域・入力モードによらない
-    pub fn overflows_msr(&self, input_text: &[String]) -> bool {
+    /// 入力したフレーズに、知らせることがあれば、その警告
+    /// はみ出しは、nobar() を付けたものと、繰り返さないフレーズ（`//`）は対象にしない
+    /// どれも音価だけで決まるので、パートの音域・入力モードによらない
+    pub fn phrase_warning(&self, input_text: &[String]) -> Option<&'static str> {
         let cmpl = complement_phrase(input_text.to_vec(), &self.cluster_memory);
         let rcmb = recombine_to_internal_format(
             &cmpl,
@@ -413,7 +419,13 @@ impl SeqDataStock {
             DEFAULT_NOTE_NUMBER as i32,
             self.meter.tick_for_onemsr,
         );
-        rcmb.overflow && rcmb.do_loop
+        if rcmb.tie_dot {
+            Some(TIE_DOT_WARNING)
+        } else if rcmb.overflow && rcmb.do_loop {
+            Some(OVERFLOW_WARNING)
+        } else {
+            None
+        }
     }
     /// `@n=[...]` で確定した生テキストを、入力したときの拍子と一緒に、part 非依存の共有ストアへ格納する。
     /// この時点では、どのパートの pdt にも complement/recombine は行わず、
@@ -631,6 +643,7 @@ pub struct PhraseDataStock {
     cmpl: Option<Box<PhraseComplemented>>,
     meter: InputMeter, // このフレーズを読む拍子（入力したときの拍子）
     auftakt: i16,      // elapse に送る弱起の拍（0: なし）
+    head_ties: Vec<HeadTie>,
     phr: Vec<PhrEvt>,
     ana: Vec<AnaEvt>,
     do_loop: bool,
@@ -639,13 +652,14 @@ pub struct PhraseDataStock {
     send_enable: bool,
 }
 impl PhraseDataStock {
-    fn new(base_note: i32) -> Self {
+    pub fn new(base_note: i32) -> Self {
         Self {
             base_note,
             raw: Vec::new(),
             cmpl: None,
             meter: InputMeter::default(),
             auftakt: 0,
+            head_ties: Vec::new(),
             phr: Vec::new(),
             ana: Vec::new(),
             do_loop: true,
@@ -709,6 +723,7 @@ impl PhraseDataStock {
         if let Some(cmpl) = &self.cmpl {
             if cmpl.note_info == [""] {
                 //  clear
+                self.head_ties = Vec::new();
                 self.phr = Vec::new();
                 self.ana = Vec::new();
                 self.whole_tick = 0;
@@ -718,6 +733,7 @@ impl PhraseDataStock {
             }
         } else {
             //  clear
+            self.head_ties = Vec::new();
             self.phr = Vec::new();
             self.ana = Vec::new();
             self.whole_tick = 0;
@@ -756,6 +772,7 @@ impl DataStock for PhraseDataStock {
             self.send_enable = false;
             return;
         }
+        self.head_ties = rcmb.head_ties;
         self.phr = rcmb.evts;
         self.do_loop = rcmb.do_loop;
         self.nobar = rcmb.nobar;
@@ -786,6 +803,7 @@ impl DataStock for PhraseDataStock {
                 whole_tick: self.whole_tick as i16,
                 do_loop,
                 nobar,
+                head_ties: self.head_ties.clone(),
                 evts: self.phr.clone(),
                 ana: self.ana.clone(),
                 vari: match vari {
@@ -929,6 +947,7 @@ impl DataStock for PedalDataStock {
                 do_loop: self.do_loop,
                 // ペダルは小節・拍で読むので、nobar() はない
                 nobar: false,
+                head_ties: Vec::new(),
                 evts: self.pdl.clone(),
                 ana: Vec::new(),
                 vari: PhraseAs::default(),

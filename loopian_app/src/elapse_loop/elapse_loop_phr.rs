@@ -290,18 +290,21 @@ impl PhraseLoop {
         next_tick: i32,
     ) {
         let mut same_time_stuck = Vec::new();
-        for note in ev.notes.iter() {
+        for (note, len) in ev.notes.iter().zip(ev.lens.iter()) {
             let input_note = if let NoteNum::Num(ntval) = note {
                 ntval
             } else {
                 continue; // これはありえないが、念のため
             };
             let (trans_note, deb_txt) = self.translate_note(rt_tbl, *input_note, next_tick);
-            if !same_time_stuck
-                .iter()
-                .any(|x: &(u8, String)| x.0 == trans_note)
+            // 変換して同じ音になったら 1 つにし、長いほうの長さにする
+            match same_time_stuck
+                .iter_mut()
+                .find(|x: &&mut (u8, String, NoteLen)| x.0 == trans_note)
             {
-                same_time_stuck.push((trans_note, deb_txt));
+                Some(x) if x.2.dur < len.dur => x.2 = *len,
+                Some(_) => (),
+                None => same_time_stuck.push((trans_note, deb_txt, *len)),
             }
         }
         same_time_stuck.sort_by_key(|x| x.0); // 同タイミングの音をソート
@@ -312,7 +315,7 @@ impl PhraseLoop {
             } else {
                 0
             };
-            let nev_clone = NoteEvt::from_note_list(ev, nt.0);
+            let nev_clone = NoteEvt::from_note_list(ev, nt.0, nt.2);
             let trace = self.play_counter * 10 + i;
             let nep = NoteEventPrm {
                 trace,

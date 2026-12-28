@@ -354,6 +354,10 @@ pub struct RecombinedPhr {
     pub nobar: bool,
     /// 小節からはみ出して、切った音・捨てた音があったか（nobar() のときは常に false）
     pub overflow: bool,
+    /// 小節冒頭のタイの音価に、書けない `.` が付いていたか（`_h.`）
+    pub tie_dot: bool,
+    /// フレーズ先頭のタイ
+    pub head_ties: Vec<HeadTie>,
     pub evts: Vec<PhrEvt>,
 }
 pub fn recombine_to_internal_format(
@@ -364,7 +368,7 @@ pub fn recombine_to_internal_format(
 ) -> RecombinedPhr {
     let mut pr = PhraseRecombined::new(tick_for_onemsr, base_note, pc.nobar());
     let mut crnt_tick: i32 = 0;
-    let mut mes_top: bool = false;
+    let mut mes_top: bool = true;
     let mut do_loop = true;
 
     loop {
@@ -409,7 +413,7 @@ pub fn recombine_to_internal_format(
             }
         } else {
             // Note 処理
-            let (notes, note_dur, diff_amp, others) =
+            let (notes, note_dur, diff_amp, others, tie_notes) =
                 pr.break_up_nt_dur_vel(note_text, crnt_tick, imd);
             let amp = Amp {
                 note_amp: diff_amp,
@@ -429,6 +433,7 @@ pub fn recombine_to_internal_format(
                     amp,
                     trns,
                     others,
+                    tie_notes: tie_pitch_classes(tie_notes, &pc.note_mod),
                 };
                 let new_notes = if !pc.note_mod.is_empty() {
                     mv_cp_notes(notes, &pc.note_mod)
@@ -449,6 +454,8 @@ pub fn recombine_to_internal_format(
         do_loop,
         nobar: pr.nobar,
         overflow: pr.overflow,
+        tie_dot: pr.tie_dot,
+        head_ties: pr.head_ties,
         evts: pr.rcmb,
     }
 }
@@ -461,6 +468,7 @@ struct AddNoteParam {
     amp: Amp,
     trns: TrnsType,
     others: (i16, bool), // (artic, arppeggio)
+    tie_notes: Vec<u8>,  // タイで伸ばす音の階名（空なら全部の音）
 }
 impl Default for AddNoteParam {
     fn default() -> Self {
@@ -470,6 +478,7 @@ impl Default for AddNoteParam {
             amp: Amp::default(),
             trns: TrnsType::Com,
             others: (DEFAULT_ARTIC, false),
+            tie_notes: Vec::new(),
         }
     }
 }
@@ -488,6 +497,8 @@ pub struct PhraseRecombined {
     nobar: bool,
     /// 小節からはみ出して、切った音・捨てた音があったか
     overflow: bool,
+    tie_dot: bool,
+    head_ties: Vec<HeadTie>,
 }
 impl PhraseRecombined {
     const ACCIACCATURA_LENGTH: i16 = 60;
@@ -503,6 +514,8 @@ impl PhraseRecombined {
             base_note,
             nobar,
             overflow: false,
+            tie_dot: false,
+            head_ties: Vec::new(),
         }
     }
     fn get_and_inc_read_ptr(&mut self) -> usize {
@@ -559,16 +572,30 @@ impl PhraseRecombined {
         note_text: String, // 分析対象のテキスト
         crnt_tick: i32,    // 現在の tick
         imd: InputMode,    // input mode
-    ) -> (Vec<NoteNum>, i32, i16, (i16, bool)) /*
+    ) -> (Vec<NoteNum>, i32, i16, (i16, bool), Vec<i32>) /*
     (   notes,      // 発音ノート
         dur_tick,   // 音符のtick数
         diff_amp,   // 音量情報
-        artic       // アーティキュレーション情報
+        artic,      // アーティキュレーション情報
+        tie_notes   // 小節冒頭のタイ（notes は NoNote）で、伸ばす音の階名（0..11）
     )*/ {
         let rest_tick = self.rest_tick(crnt_tick);
         //  頭にOctave記号(+-)があれば、一度ここで抜いておいて、解析を終えたら文字列を再結合
         let mut ntext1 = note_text;
         let oct = extract_top_pm(&mut ntext1);
+
+        // 階名から始まらない、小節冒頭のタイ
+        if let Some(tie) = read_measure_top_tie(&ntext1, self.base_dur, rest_tick) {
+            self.base_dur = tie.base_dur;
+            self.tie_dot |= tie.dot;
+            return (
+                vec![NoteNum::NoNote],
+                tie.dur,
+                0,
+                (tie.artic, false),
+                tie.notes,
+            );
+        }
 
         //  duration 情報、 Velocity 情報の抽出
         let (ntext3, base_dur, dur_tick, artic) = gen_dur_info(ntext1, self.base_dur, rest_tick);
@@ -631,7 +658,7 @@ impl PhraseRecombined {
         }
         self.last_nt = next_last_nt; // 次回の音程の上下判断のため
         self.base_dur = base_dur; // 次回の音符のために保存しておく
-        (notes, dur_tick, diff_amp, (artic, arp))
+        (notes, dur_tick, diff_amp, (artic, arp), Vec::new())
     }
     /// 音符を指定して、Recombine に追加する
     fn add_note(
@@ -648,7 +675,9 @@ impl PhraseRecombined {
                     NoteNum::Rest => (),
                     NoteNum::NoNote => {
                         // 小節先頭にタイがあった場合、前の音の音価を増やす
-                        self.modify_last_note(&prm);
+                        if prm.mes_top {
+                            self.tie_last_note(tick, &prm);
+                        }
                     }
                     _ => {
                         // 単音の入力
@@ -672,12 +701,17 @@ impl PhraseRecombined {
                 // 和音の入力
                 let note_data = PhrEvt::NoteList(NoteListEvt {
                     tick: tick as i16,
-                    dur: prm.dur as i16,
-                    notes: notes.clone(),
+                    lens: vec![
+                        NoteLen {
+                            dur: prm.dur as i16,
+                            artic: prm.others.0,
+                        };
+                        notes.len()
+                    ],
+                    notes,
                     floating: prm.others.1,
                     amp: prm.amp,
                     trns: prm.trns,
-                    artic: prm.others.0,
                 });
                 if let Some(accia_str) = &accia {
                     self.add_accia_note(accia_str, &note_data);
@@ -686,25 +720,53 @@ impl PhraseRecombined {
             }
         }
     }
-    fn modify_last_note(&mut self, prm: &AddNoteParam) {
-        let l = self.rcmb.len();
-        if prm.mes_top && l > 0 {
-            // 前回の入力が和音入力だった場合も考え、直前の同じタイミングのデータを全て調べる
-            let mut search_idx = l - 1;
-            let last_tick = self.rcmb[search_idx].tick();
-            loop {
-                if self.rcmb[search_idx].tick() == last_tick {
-                    let dur = self.rcmb[search_idx].dur();
-                    self.rcmb[search_idx].set_dur(dur + prm.dur as i16);
-                    //self.rcmb[search_idx].vel = prm.vel; // タイの場合、前の音符の音量を使う
-                    self.rcmb[search_idx].set_artic(prm.others.0);
-                } else {
-                    break;
+    /// 小節冒頭（tick）のタイで、その直前まで鳴っている音を伸ばす
+    /// 前に音がなければ、フレーズ先頭のタイとして残す。音量は、前の音のものを使う
+    fn tie_last_note(&mut self, tick: i32, prm: &AddNoteParam) {
+        let Some(last) = self
+            .rcmb
+            .iter()
+            .rposition(|e| !matches!(e, PhrEvt::Info(_)))
+        else {
+            // 前のタイがここまで届いていなければ、つながらない
+            let reach: i32 = self.head_ties.iter().map(|t| t.dur).sum();
+            if reach == tick {
+                self.head_ties.push(HeadTie {
+                    dur: prm.dur,
+                    artic: prm.others.0,
+                    notes: prm.tie_notes.clone(),
+                });
+            }
+            return;
+        };
+        let top = self.rcmb[last].tick();
+        let tied = |note: &NoteNum, dur: i16| {
+            let NoteNum::Num(n) = note else { return false };
+            top as i32 + dur as i32 >= tick
+                && (prm.tie_notes.is_empty() || prm.tie_notes.contains(&(n % 12)))
+        };
+        let (add, artic) = (prm.dur as i16, prm.others.0);
+        match &mut self.rcmb[last] {
+            PhrEvt::Note(e) => {
+                if tied(&e.note, e.dur) {
+                    e.dur += add;
+                    e.artic = artic;
                 }
-                if search_idx == 0 {
-                    break;
+            }
+            PhrEvt::NoteList(e) => {
+                for (note, len) in e.notes.iter().zip(e.lens.iter_mut()) {
+                    if tied(note, len.dur) {
+                        len.dur += add;
+                        len.artic = artic;
+                    }
                 }
-                search_idx -= 1;
+            }
+            e => {
+                // Dynamic Pattern
+                if top as i32 + e.dur() as i32 >= tick {
+                    e.set_dur(e.dur() + add);
+                    e.set_artic(artic);
+                }
             }
         }
     }
@@ -771,23 +833,7 @@ fn add_base_and_doremi(base_note: i32, doremi: i32) -> NoteNum {
 }
 /// 音価情報を生成
 fn gen_dur_info(mut ntext1: String, bdur: i32, rest_tick: i32) -> (String, i32, i32, i16) {
-    //  Articulation 情報の抽出
-    let mut artic: i16 = DEFAULT_ARTIC;
-    if let Some(e) = ntext1.chars().last() {
-        if e == '~' {
-            artic = 120;
-            ntext1.pop();
-        } else if e == '!' {
-            artic = 50;
-            ntext1.pop();
-        }
-    }
-
-    // 階名指定が無く、小節冒頭のタイの場合の音価を判定
-    let (no_nt, ret) = detect_measure_top_tie(ntext1.clone(), bdur, rest_tick);
-    if no_nt {
-        return (ret.0, ret.1, ret.2, artic);
-    }
+    let artic = extract_artic(&mut ntext1);
 
     // 音価伸ばしを解析し、dur_cnt を確定
     let (ntext1, dur_cnt) = extract_o_dot(ntext1.clone());
@@ -811,29 +857,76 @@ fn gen_dur_info(mut ntext1: String, bdur: i32, rest_tick: i32) -> (String, i32, 
     }
     (nt, base_dur, tick, artic)
 }
-fn detect_measure_top_tie(nt: String, bdur: i32, rest_tick: i32) -> (bool, (String, i32, i32)) {
-    // 階名指定が無く、小節冒頭のタイの場合の音価を判定
-    let first_ltr = nt.chars().next().unwrap_or(' ');
-    if first_ltr == 'o' {
-        return (true, ("".to_string(), bdur, rest_tick));
-    } else if first_ltr == '.' {
-        let mut dot_cnt = 0;
-        for ltr in nt.chars() {
-            if ltr == '.' {
-                dot_cnt += 1;
+/// 後ろに付いた Articulation を取り出す
+fn extract_artic(ntext: &mut String) -> i16 {
+    let artic = match ntext.chars().last() {
+        Some('~') => 120,
+        Some('!') => 50,
+        _ => return DEFAULT_ARTIC,
+    };
+    ntext.pop();
+    artic
+}
+/// 小節冒頭のタイ（階名から始まらない `_`・`.`・`o`）
+struct MeasureTopTie {
+    dur: i32,
+    base_dur: i32,
+    artic: i16,
+    notes: Vec<i32>, // 伸ばす音の階名（0..11）。書いてなければ空
+    dot: bool,       // 音価に、書けない `.` が付いていた
+}
+fn read_measure_top_tie(ntext: &str, bdur: i32, rest_tick: i32) -> Option<MeasureTopTie> {
+    let mut txt = ntext.to_string();
+    let artic = extract_artic(&mut txt);
+    let mut tie = MeasureTopTie {
+        dur: rest_tick,
+        base_dur: bdur,
+        artic,
+        notes: Vec::new(),
+        dot: false,
+    };
+    match txt.chars().next() {
+        Some('o') => (),
+        Some('.') => tie.dur = bdur * txt.matches('.').count() as i32,
+        Some('_') => {
+            tie.dot = txt.contains('.');
+            let to_end = txt.contains('o');
+            let mut sum = 0;
+            for t in txt[1..].replace(['.', 'o'], "").split('_') {
+                // 音価を書いていなければ、基準音価になる
+                let (names, dur) = decide_dur(t.to_string(), tie.base_dur);
+                sum += dur;
+                tie.base_dur = dur;
+                let (names, _) = extrude_diff_vel(names);
+                tie.notes.extend(
+                    split_notes(names.replace(['+', '-'], ""))
+                        .into_iter()
+                        .map(|n| doremi_to_notenum(n, 0))
+                        .filter(|n| *n != INVALID as i32)
+                        .map(|n| n.rem_euclid(12)),
+                );
+            }
+            if !to_end {
+                tie.dur = sum;
             }
         }
-        return (true, ("".to_string(), bdur, bdur * dot_cnt));
-    } else if first_ltr == '_' {
-        let mut tie_dur: i32 = 0;
-        let tie = nt[1..].to_string();
-        let mut _ntt: String = "".to_string();
-        if !tie.is_empty() {
-            (_ntt, tie_dur) = decide_dur(tie, 0);
-        }
-        return (true, ("".to_string(), tie_dur, tie_dur));
+        _ => return None,
     }
-    (false, (nt, bdur, rest_tick))
+    Some(tie)
+}
+/// タイで伸ばす音の階名を、mv()・cp() で動かしたあとの階名にする
+fn tie_pitch_classes(notes: Vec<i32>, note_mod: &[String]) -> Vec<u8> {
+    let notes = notes
+        .into_iter()
+        .map(|n| NoteNum::Num(DEFAULT_NOTE_NUMBER + n as u8))
+        .collect();
+    mv_cp_notes(notes, note_mod)
+        .into_iter()
+        .filter_map(|n| match n {
+            NoteNum::Num(n) => Some(n % 12),
+            _ => None,
+        })
+        .collect()
 }
 fn extract_o_dot(nt: String) -> (String, i32) {
     let mut ntext = nt;

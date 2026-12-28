@@ -43,9 +43,13 @@ pub enum CmdError {
 
 pub type CmdResult = Result<CmdReply, CmdError>;
 
-/// nobar() を付けずに入力したフレーズで、音が小節からはみ出したときの警告
-/// フレーズは、はみ出した音を小節線で切って受け付ける
-const OVERFLOW_WARNING: &str = "Warning: notes overflow the measure!";
+/// フレーズを受け付けた返事。警告があれば後ろに付ける
+fn phrase_reply(reply: &str, warning: Option<&str>) -> String {
+    match warning {
+        Some(w) => format!("{reply} {w}"),
+        None => reply.to_string(),
+    }
+}
 
 pub fn cmd_error_to_text(error: &CmdError) -> String {
     match error {
@@ -664,19 +668,17 @@ impl LoopianCmd {
                 // ペダルのパートは小節・拍で読むので、はみ出しを確かめない
                 let is_phrase_part =
                     |p: &usize| *p < MAX_KBD_PART || (VIOLIN1..=VIOLIN2).contains(p);
-                if parts.iter().any(is_phrase_part) && self.dtstk.overflows_msr(&combined) {
-                    Ok(format!("Set Phrase! {}", OVERFLOW_WARNING))
+                let warning = if parts.iter().any(is_phrase_part) {
+                    self.dtstk.phrase_warning(&combined)
                 } else {
-                    Ok("Set Phrase!".to_string())
-                }
+                    None
+                };
+                Ok(phrase_reply("Set Phrase!", warning))
             }
             PendingResult::Resolved(PhraseDest::Msr(part, msr), combined) => {
                 self.put_msr_phrase(part, msr, combined.clone())?;
-                if self.dtstk.overflows_msr(&combined) {
-                    Ok(format!("Set Phrase! {}", OVERFLOW_WARNING))
-                } else {
-                    Ok("Set Phrase!".to_string())
-                }
+                let warning = self.dtstk.phrase_warning(&combined);
+                Ok(phrase_reply("Set Phrase!", warning))
             }
             PendingResult::Resolved(PhraseDest::CommonVariation(n), combined) => {
                 self.dtstk
@@ -685,7 +687,7 @@ impl LoopianCmd {
                 self.dtstk
                     .check_vari_nobar(&combined)
                     .map_err(CmdError::Phrase)?;
-                let overflow = self.dtstk.overflows_msr(&combined);
+                let warning = self.dtstk.phrase_warning(&combined);
                 self.dtstk.set_common_variation(n, combined);
                 // @n=[...] が変更されたので、既に {X@n} でこの Variation を
                 // 参照済みのパートがあれば、そのパートへ再送する。
@@ -699,11 +701,7 @@ impl LoopianCmd {
                         );
                     }
                 }
-                if overflow {
-                    Ok(format!("Set Variation Phrase! {}", OVERFLOW_WARNING))
-                } else {
-                    Ok("Set Variation Phrase!".to_string())
-                }
+                Ok(phrase_reply("Set Variation Phrase!", warning))
             }
         }
     }
