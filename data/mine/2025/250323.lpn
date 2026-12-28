@@ -20,7 +20,7 @@ set.oct(1)
 // [4]
 !blk(bass)
 L1
-[r+ro/_h./-d+do/_h.].dyn(mp)
+[r+ro/_h_h/-d+do/_h_h].dyn(mp)
 
 // [5]
 !rd(0):[r+r/-d+d/-t+t/-ta+ta].dyn(mp)

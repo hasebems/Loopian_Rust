@@ -67,7 +67,7 @@ R2
 @msr(84)=[vl,t,d,r,m,f,es,x,s!].dyn(mf)
 @msr(85)=[qt,et!,qf,ef!].dyn(mf)
 @msr(86)=[vl,t,d,r,m,f,qs,es!].dyn(mf)
-@msr(87)=[qt,et!,qf,ef!].dyn(mf)
+@msr(87)=[qt,et!,qf,ef!//].dyn(mf)
 @msr(89)=[-vd,r,m,f,s,l,qt,et!].dyn(mf)
 @msr(90)=[-qr,er!,+ql,el!].dyn(mf)
 @msr(91)=[-qm,ef!,+m!,r!,d!].dyn(mf)
@@ -78,7 +78,7 @@ R2
 @msr(96)=[-qta,eta!,+qf,ef!].dyn(f)
 @msr(97)=[-qd,era,+d!,ta!,la!].dyn(f)
 @msr(98)=[es,la,ta,f,s,la].stacc(50).dyn(f)
-@msr(99)=[so/_q!,f/mo].legato(100).dyn(f)
+@msr(99)=[so/_q!,f/mo//].legato(100).dyn(f)
 
 R1
 @msr(5)=[vs,l,t,d,r,m,efi,x,fi!].dyn(mf)
@@ -150,7 +150,7 @@ R1
 @msr(98)=[-qma,ema!,+qta,eta!].dyn(f)
 @msr(99)=[-qm,ef,+m!,r!,d!].dyn(f)
 @msr(100)=[et,d,r,l,t,d].stacc(50).dyn(f)
-@msr(101)=[qt,el,q's].dyn(f)
+@msr(101)=[qt,el,q's//].dyn(f)
 
 L2
 @msr(11)=[vd,r,m,f,s,l,et,x,t!].dyn(mf)
@@ -225,7 +225,7 @@ L2
 @msr(93)=[-em,f,s,r,m,f].stacc(50).dyn(mf)
 @msr(94)=[-h'ra/o].dyn(f)
 @msr(96)=[-q'r,s].dyn(f)
-@msr(97)=[-do/o/_e,do/o/do].dyn(f)
+@msr(97)=[-do/o/_e,do/o/do//].dyn(f)
 
 !msr(93)
 rit.poco.bpm(340)
