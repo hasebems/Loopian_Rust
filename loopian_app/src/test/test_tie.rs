@@ -178,3 +178,256 @@ fn part_of_chord_sounds() {
     };
     assert!(len(4) > 1920 && len(0) < 1920 && len(7) < 1920, "{s:?}");
 }
+
+//*******************************************************************
+//          行をまたぐタイ
+//*******************************************************************
+/// 小節ごとのフレーズを、`!msr` の続きとして鳴らす
+fn play_msrs(setup: &[&str], phrs: &[&str]) -> Player {
+    let mut txt = String::new();
+    for (i, phr) in phrs.iter().enumerate() {
+        txt += &format!("!msr({})\n{phr}\n", i + 1);
+    }
+    let end = phrs.len() as i32 + 1;
+    txt += &format!("!msr({end})\n[]\n");
+    let mut p = Player::new();
+    p.load(&txt);
+    p.puts(setup);
+    p.puts(&["!t", "play"]);
+    p.run_to(end + 2, 0);
+    p.assert_all_off();
+    p
+}
+/// 1 行に続けて書いたもの
+fn play_line(setup: &[&str], phrs: &[&str]) -> Player {
+    let line = phrs
+        .iter()
+        .map(|p| p.trim_matches(|c| c == '[' || c == ']'))
+        .collect::<Vec<_>>()
+        .join("/");
+    let mut p = Player::new();
+    p.puts(setup);
+    p.put(&format!("[{line}//]"));
+    p.put("play");
+    p.run_to(phrs.len() as i32 + 3, 0);
+    p.assert_all_off();
+    p
+}
+/// 行を分けると、次の音のオクターブの選び方が変わるので、階名だけで比べる
+fn no_oct(p: &Player) -> Vec<Sound> {
+    let mut v = p.sounds();
+    v.iter_mut().for_each(|s| s.note %= 12);
+    v
+}
+/// pc の階名の音の (鳴り始め, 長さ)
+fn len_of(p: &Player, pc: u8) -> Vec<(i32, i32)> {
+    p.sounds()
+        .iter()
+        .filter(|s| s.note % 12 == pc)
+        .map(|s| ((s.on + 5) / 10 * 10, s.off - s.on))
+        .collect()
+}
+
+#[test]
+fn split_is_same_as_one_line() {
+    for phrs in [
+        vec!["[d,r,m,f]", "[_q,s,l,t]"],
+        vec!["[do]", "[_q,s,l,t]"],
+        vec!["[h'd,vr,m,f,s]", "[_v,l,q,q,q]"],
+        vec!["[do]", "[o]", "[o]", "[o]", "[o]", "[_q,s,l,t]"],
+        vec!["[hd,dms]", "[_qm,r,x,x]"],
+        vec!["[dmso]", "[_mo]", "[_h,r]"],
+        vec!["[hr,$dms]", "[_h,r]"],
+        vec!["[d,r,m,(2)f]", "[_h,s]"],
+        vec!["[d,r,m,f]", "[_h!,s]"],
+        vec!["[d,r,m,f]", "[_h~,x]"],
+        vec!["[d,r,m,f]", "[..,s]"],
+        vec!["[d,r,m,f]", "[_h_e,vs,l,t]"],
+        vec!["[d,r,m,f]", "[_h_h_q]", "[s,x,x,x]"],
+        vec!["[d,r,m,x]", "[_q,s,l,t]"],
+    ] {
+        for setup in [
+            vec![],
+            vec!["set.bpm(60)"],
+            vec!["set.bpm(280)"],
+            vec!["{V/I}"],
+        ] {
+            let a = play_line(&setup, &phrs);
+            let b = play_msrs(&setup, &phrs);
+            assert_same_sounds(&no_oct(&a), &no_oct(&b), 3);
+        }
+    }
+}
+#[test]
+fn tie_in_live_input() {
+    // 手で 1 行ずつ送っても、2 小節のフレーズの後でも同じ
+    let mut p = Player::new();
+    p.puts(&["[d,r,m,f]", "play"]);
+    p.run_to(1, 1000);
+    p.put("[_h,qs,l]");
+    p.run_to(2, 1000);
+    p.put("[x]");
+    p.run_to(5, 0);
+    p.assert_all_off();
+    assert_eq!(p.msrs(1, 5), "drmf/sl//");
+    let f = len_of(&p, 5)[0].1;
+    assert!((1300..=1440).contains(&f), "{f}");
+}
+#[test]
+fn loop_ties_to_itself() {
+    let mut p = Player::new();
+    p.puts(&["[_q,s,l,t]", "play"]);
+    p.run_to(4, 0);
+    p.put("[x//]");
+    p.run_to(7, 0);
+    p.assert_all_off();
+    // 1 周目の頭は休み、t は次の周の頭まで伸びる
+    assert_eq!(p.msrs(1, 4), "slt/slt/slt");
+    for (on, len) in len_of(&p, 11).iter().take(3) {
+        assert_eq!(on % 1920, 1440);
+        assert!(*len > 800, "{len}");
+    }
+}
+#[test]
+fn tie_after_no_loop_and_nobar() {
+    let mut p = Player::new();
+    p.puts(&["[d,r,m,f//]", "play"]);
+    p.run_to(1, 1000);
+    p.put("[_h,qs,l]");
+    p.run_to(3, 0);
+    assert!(len_of(&p, 5)[0].1 > 1300);
+    // 間が空いていれば、つながらない
+    let mut p = Player::new();
+    p.puts(&["[d,r,m,f//]", "play"]);
+    p.run_to(2, 1000);
+    p.put("[_h,qs,l//]");
+    p.run_to(5, 0);
+    p.assert_all_off();
+    assert_eq!(p.msrs(1, 5), "drmf//sl/");
+    assert!(len_of(&p, 5)[0].1 <= 480);
+    // nobar() は、鳴り終わった直後につながる
+    let mut p = Player::new();
+    p.puts(&["[d,r,m].nobar()", "play"]);
+    p.run_to(1, 100);
+    p.put("[_q,s,l].nobar()");
+    p.run_to(2, 1900);
+    let m = len_of(&p, 4)[0];
+    assert!(m.0 == 960 && m.1 > 800, "{m:?}");
+}
+#[test]
+fn rest_when_not_connected() {
+    // (前のフレーズ, 次のフレーズ): 前の音は伸びず、次の頭は休む
+    for (a, b) in [
+        ("[d,r,m,f!]", "[_h,qs,l]"),
+        ("[d,r,m,f].stacc(50)", "[_h,qs,l]"),
+        ("[d,r,m,f]", "[A3:s,l/_h,qs,l]"),
+        ("[d,r,m,qf_e]", "[A4:_q/x]"),
+        ("[d,r,m,f]", "[_hs,qs,l]"),
+    ] {
+        let p = play_msrs(&[], &[a, b]);
+        assert!(len_of(&p, 5)[0].1 <= 480, "{a} {b}: {:?}", p.sounds());
+    }
+    // Dynamic Pattern
+    for ptn in ["[hCls(),Cls()]", "[hArp(),Arp()]"] {
+        let a = play_msrs(&["{I}"], &[ptn, "[_h,qs,l]"]);
+        let b = play_msrs(&["{I}"], &[ptn, "[hx,qs,l]"]);
+        assert!(a.sounds().len() > 4);
+        assert_same_sounds(&a.sounds(), &b.sounds(), 3);
+    }
+    // 途中からの再生
+    let mut p = Player::new();
+    p.load("!msr(1)\n[d,r,m,f]\n!msr(2)\n[_h,qs,l]\n!msr(3)\n[]\n");
+    p.puts(&["!msr(2)", "resume"]);
+    p.run_to(4, 0);
+    assert_eq!(p.msrs(2, 4), "sl/");
+}
+#[test]
+fn chase_does_not_tie() {
+    let mut p = Player::new();
+    p.puts(&["[d,r,m,f]", "play"]);
+    p.run_to(2, 200);
+    p.put("[_h,qs,l]>");
+    p.run_to(2, 1900);
+    // 1 小節目の f は伸びず、鳴っている d は、もとの長さで終わる
+    assert!(len_of(&p, 5)[0].1 <= 480);
+    assert!(len_of(&p, 0)[1].1 <= 480);
+    assert_eq!(p.msrs(2, 3), "dsl");
+}
+#[test]
+fn replaced_before_start() {
+    // 次のフレーズを作ったあとで差し替えると、伸ばした音が元に戻る
+    for (a, len) in [("[d,r,m,f]", 480), ("[do]", 1920)] {
+        for (cmd, ons) in [("[s,s,s,s]", "ssss"), ("[]", "")] {
+            let mut p = Player::new();
+            p.puts(&[a, "play"]);
+            p.run_to(1, 100);
+            p.put("[_h,l,l]");
+            p.run_to(1, 1700);
+            p.put(cmd);
+            p.run_to(4, 0);
+            assert_eq!(p.msrs(2, 3), ons, "{a} {cmd}");
+            let s = p.sounds();
+            let last = s.iter().rfind(|s| s.on < 1900).unwrap();
+            assert!(last.off - last.on <= len, "{a} {cmd} {last:?}");
+        }
+    }
+}
+#[test]
+fn resend_keeps_ties() {
+    // 伸びている間に bpm やオクターブを変えても、つながったまま
+    for cmd in ["set.bpm(130)", "set.oct(+1)"] {
+        for at in [(1, 1700), (2, 300), (3, 300), (3, 1700)] {
+            let mut p = Player::new();
+            p.puts(&["[do]", "play"]);
+            p.run_to(1, 300);
+            p.put("[o/o/_h,s]");
+            p.run_to(at.0, at.1);
+            p.put(cmd);
+            p.run_to(4, 1900);
+            let d = len_of(&p, 0)[0].1;
+            assert!((6400..=6720).contains(&d), "{cmd} {at:?} {d}");
+        }
+    }
+}
+#[test]
+fn variation_ties() {
+    // Normal → variation → Normal
+    let mut p = Player::new();
+    p.puts(&["@1=[_h,qs,l]", "[_q,d,r,m]", "{X/X@1/X/X}", "play"]);
+    p.run_to(4, 0);
+    assert_eq!(p.msrs(1, 4), "drm/sl/drm");
+    assert!(len_of(&p, 4)[0].1 > 1300, "{:?}", len_of(&p, 4));
+    assert!(len_of(&p, 9)[0].1 > 800, "{:?}", len_of(&p, 9));
+}
+#[test]
+fn stop_during_tie() {
+    let mut p = Player::new();
+    p.puts(&["[do]", "play"]);
+    p.run_to(1, 300);
+    p.put("[o]");
+    p.run_to(3, 300);
+    p.put("stop");
+    p.idle(50);
+    p.assert_all_off();
+}
+#[test]
+fn tie_in_other_parts() {
+    for part in ["L1", "R2", "V1"] {
+        let a = play_msrs(&[part], &["[d,r,m,f]", "[_h,qs,l]"]);
+        let f = len_of(&a, 5);
+        assert!(f.len() == 1 && f[0].1 > 1300, "{part}: {:?}", a.sounds());
+    }
+}
+#[test]
+fn late_sending() {
+    // 送るのが遅れて途中から始まるときは、休む。鳴りっぱなしにもならない
+    let mut p = Player::new();
+    p.load("!msr(1)\n[do]\n!msr(2)\n[_h,qs,l]\n!msr(3)\n[]\n");
+    p.puts(&["!t", "play"]);
+    p.set_stalled(true);
+    p.run_to(2, 300);
+    p.set_stalled(false);
+    p.run_to(5, 0);
+    p.assert_all_off();
+    assert!(len_of(&p, 0)[0].1 <= 1920);
+}

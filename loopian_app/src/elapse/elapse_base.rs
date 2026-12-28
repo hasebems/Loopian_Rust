@@ -72,6 +72,8 @@ pub trait Elapse {
     /// 特定 elapse に message を送る
     #[allow(dead_code)]
     fn rcv_sp(&mut self, msg: ElapseMsg, msg_data: u8);
+    /// 音価を変える（タイ）。鳴っている音は、鳴り始めから数え直す
+    fn change_dur(&mut self, _dur: i32) {}
     /// 自クラスが役割を終えた時に True を返す
     fn destroy_me(&self) -> bool;
 }

@@ -53,9 +53,24 @@ impl PhraseLoopParam {
 }
 struct NoteEventPrm {
     trace: usize,
-    ev: NoteEvt, // ev: ['note', tick, duration, note, velocity
+    ev: NoteEvt,           // ev: ['note', tick, duration, note, velocity
+    ev_idx: usize,         // イベントの番号
+    note_idxs: Vec<usize>, // イベントの中の、どの音か（変換して同じ音になったら、複数）
     trans_note: u8,
     deb_txt: String,
+}
+/// 最後に作ったイベントの音。次のフレーズの先頭のタイで、長さを変えることがある
+struct MadeNote {
+    ev_idx: usize,
+    note_idxs: Vec<usize>,
+    dur: i32,
+    org_dur: i32, // タイがないときの音価
+    note: Rc<RefCell<dyn Elapse>>,
+}
+/// タイで伸ばした、最後のイベント
+struct TiedEvt {
+    ev_idx: usize,
+    lens: Vec<(i32, i16)>, // 音ごとの (音価, artic)
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct AmpTransition {
@@ -87,7 +102,10 @@ pub struct PhraseLoop {
     phrase_amp: i16,
     amp_transition: Option<AmpTransition>,
     last_elapsed_tick: i32,
-    flt: FloatingTick, //  FloatingTick を保持する
+    flt: FloatingTick,             //  FloatingTick を保持する
+    ties: Vec<(AbsTick, HeadTie)>, // 次からのフレーズの先頭のタイと、その始まりの時点（時点の順）
+    tied: Option<TiedEvt>,
+    made: Vec<MadeNote>,
 
     // for super's member
     whole_tick: i32,
@@ -131,6 +149,9 @@ impl PhraseLoop {
             amp_transition: None,
             last_elapsed_tick: 0,
             flt: FloatingTick::new(false),
+            ties: Vec::new(),
+            tied: None,
+            made: Vec::new(),
             // for super's member
             whole_tick: prm.whole_tick,
             destroy: false,
@@ -241,14 +262,17 @@ impl PhraseLoop {
                         let nep = NoteEventPrm {
                             trace: trace * 10,
                             ev: ev.clone(), // NoteEvt はヒープを使わないので、コピーは軽い
+                            ev_idx: trace,
+                            note_idxs: vec![0],
                             trans_note,
                             deb_txt,
                         };
+                        self.made.clear();
                         self.note_event(crnt_, estk, nep, None);
                     }
                     PhrEvt::NoteList(ev) => {
                         let rt_tbl = self.get_root_tbl(estk, crnt_);
-                        self.note_on_at_the_same_time(crnt_, estk, ev, rt_tbl, next_tick);
+                        self.note_on_at_the_same_time(crnt_, estk, (trace, ev), rt_tbl, next_tick);
                     }
                     PhrEvt::BrkPtn(ev) => {
                         self.set_broken(crnt_, ev.clone(), estk);
@@ -285,43 +309,44 @@ impl PhraseLoop {
         &mut self,
         crnt_: &CrntTick,
         estk: &mut ElapseStack,
-        ev: &NoteListEvt,
+        (ev_idx, ev): (usize, &NoteListEvt),
         rt_tbl: (i16, i16),
         next_tick: i32,
     ) {
-        let mut same_time_stuck = Vec::new();
-        for (note, len) in ev.notes.iter().zip(ev.lens.iter()) {
+        let mut same_time_stuck: Vec<(u8, String, Vec<usize>)> = Vec::new();
+        for (idx, note) in ev.notes.iter().enumerate() {
             let input_note = if let NoteNum::Num(ntval) = note {
                 ntval
             } else {
                 continue; // これはありえないが、念のため
             };
             let (trans_note, deb_txt) = self.translate_note(rt_tbl, *input_note, next_tick);
-            // 変換して同じ音になったら 1 つにし、長いほうの長さにする
-            match same_time_stuck
-                .iter_mut()
-                .find(|x: &&mut (u8, String, NoteLen)| x.0 == trans_note)
-            {
-                Some(x) if x.2.dur < len.dur => x.2 = *len,
-                Some(_) => (),
-                None => same_time_stuck.push((trans_note, deb_txt, *len)),
+            // 変換して同じ音になったら 1 つにする
+            match same_time_stuck.iter_mut().find(|x| x.0 == trans_note) {
+                Some(x) => x.2.push(idx),
+                None => same_time_stuck.push((trans_note, deb_txt, vec![idx])),
             }
         }
         same_time_stuck.sort_by_key(|x| x.0); // 同タイミングの音をソート
         let ntabs = self.origin + self.next_tick_in_phrase;
-        for (i, nt) in same_time_stuck.iter().enumerate() {
+        self.made.clear();
+        for (i, nt) in same_time_stuck.into_iter().enumerate() {
             let arp = if ev.floating {
                 (i as i32 * Self::EACH_DISPERSE) - FloatingTick::max_front_disperse()
             } else {
                 0
             };
-            let nev_clone = NoteEvt::from_note_list(ev, nt.0, nt.2);
+            // 同じ音になったものは、一番長いものの長さにする
+            let org = nt.2.iter().map(|i| ev.lens[*i]).max_by_key(|l| l.dur);
+            let nev_clone = NoteEvt::from_note_list(ev, nt.0, org.unwrap_or_default());
             let trace = self.play_counter * 10 + i;
             let nep = NoteEventPrm {
                 trace,
                 ev: nev_clone,
+                ev_idx,
+                note_idxs: nt.2,
                 trans_note: nt.0,
-                deb_txt: nt.1.clone(),
+                deb_txt: nt.1,
             };
             self.note_event(crnt_, estk, nep, Some(ntabs + arp));
         }
@@ -357,13 +382,9 @@ impl PhraseLoop {
         let evt_tick = self.flt.disperse_tick(ntk, estk.tg().get_bpm());
 
         //  Calculate Duration
-        if crnt_ev.artic != DEFAULT_ARTIC {
-            let calc = (crnt_ev.dur as i32) * (crnt_ev.artic as i32);
-            crnt_ev.dur = (calc / DEFAULT_ARTIC as i32) as i16;
-        } else if (self.artic_rate as i16) != DEFAULT_ARTIC {
-            let calc = (crnt_ev.dur as i32) * self.artic_rate;
-            crnt_ev.dur = (calc / DEFAULT_ARTIC as i32) as i16;
-        }
+        let org_dur = self.artic_dur(crnt_ev.dur as i32, crnt_ev.artic);
+        crnt_ev.dur = org_dur as i16;
+        let dur = self.tied_dur(nep.ev_idx, &nep.note_idxs).unwrap_or(org_dur);
 
         //  Generate Note Struct
         let nt = create_note(
@@ -383,7 +404,75 @@ impl PhraseLoop {
             ),
             self.phrase_amp,
         );
+        if dur != org_dur {
+            nt.borrow_mut().change_dur(dur);
+        }
         estk.add_elapse(Rc::clone(&nt));
+        self.made.push(MadeNote {
+            ev_idx: nep.ev_idx,
+            note_idxs: nep.note_idxs,
+            dur,
+            org_dur,
+            note: nt,
+        });
+    }
+    /// 音に付けた articulation。なければフレーズ全体のもの
+    fn artic_of(&self, artic: i16) -> i32 {
+        if artic != DEFAULT_ARTIC {
+            artic as i32
+        } else {
+            self.artic_rate
+        }
+    }
+    fn artic_dur(&self, dur: i32, artic: i16) -> i32 {
+        dur * self.artic_of(artic) / DEFAULT_ARTIC as i32
+    }
+    /// タイで伸ばしたイベントの音なら、その音価
+    fn tied_dur(&self, ev_idx: usize, note_idxs: &[usize]) -> Option<i32> {
+        let tied = self.tied.as_ref().filter(|t| t.ev_idx == ev_idx)?;
+        note_idxs
+            .iter()
+            .map(|i| self.artic_dur(tied.lens[*i].0, tied.lens[*i].1))
+            .max()
+    }
+    /// 受け取ったタイで、最後のイベントの音ごとの長さを決める。
+    /// 伸ばすのは、タイの始まりまで届いている音だけ。そこを越える音は、そこで終わるものとして数える
+    fn tie_last_evt(&self) -> Option<TiedEvt> {
+        let end = self.ties.first()?.0;
+        let ev_idx = self.last_evt_before(end)?;
+        let ev = &self.phrase[ev_idx];
+        let mut lens: Vec<(i32, i16)>;
+        let notes: Vec<NoteNum>;
+        match ev {
+            PhrEvt::Note(e) => {
+                notes = vec![e.note];
+                lens = vec![(e.dur as i32, e.artic)];
+            }
+            PhrEvt::NoteList(e) => {
+                notes = e.notes.clone();
+                lens = e.lens.iter().map(|l| (l.dur as i32, l.artic)).collect();
+            }
+            _ => return None, // Dynamic Pattern は伸ばさない
+        }
+        let start = self.origin + ev.tick() as i32;
+        for (join, tie) in self.ties.iter() {
+            for (note, len) in notes.iter().zip(lens.iter_mut()) {
+                let NoteNum::Num(n) = note else { continue };
+                if start + len.0 >= *join
+                    && self.artic_of(len.1) >= DEFAULT_ARTIC as i32
+                    && (tie.notes.is_empty() || tie.notes.contains(&(n % 12)))
+                {
+                    *len = (*join - start + tie.dur, tie.artic);
+                }
+            }
+        }
+        Some(TiedEvt { ev_idx, lens })
+    }
+    /// at より前の、最後の音のイベント
+    fn last_evt_before(&self, at: AbsTick) -> Option<usize> {
+        self.phrase
+            .iter()
+            .rposition(|e| !matches!(e, PhrEvt::Info(_)) && self.origin + (e.tick() as i32) < at)
     }
     fn translate_note(&mut self, rt_tbl: (i16, i16), ev_note: u8, next_tick: i32) -> (u8, String) {
         if rt_tbl.0 == NO_ROOT && rt_tbl.1 == NO_TABLE {
@@ -590,6 +679,31 @@ impl PhraseLoop {
     /// 記譜上の tick が at に達したら、そこからあとのイベントを鳴らさずに終わる
     pub fn cut_at(&mut self, at: AbsTick) {
         self.cut = Some(self.cut.map_or(at, |c| c.min(at)));
+    }
+    /// at より前に、音のイベントがあるか
+    pub fn has_evt_before(&self, at: AbsTick) -> bool {
+        self.last_evt_before(at).is_some()
+    }
+    /// 次に join から始まるフレーズの、先頭のタイを受け取り、最後の音を伸ばす。
+    /// 前に受け取った、join かそれより後のタイは取り消す（ties が空なら、取り消すだけ）
+    pub fn set_ties(&mut self, join: AbsTick, ties: &[HeadTie]) {
+        self.ties.retain(|(at, _)| *at < join);
+        let mut at = join;
+        for tie in ties {
+            self.ties.push((at, tie.clone()));
+            at = at + tie.dur;
+        }
+        self.tied = self.tie_last_evt();
+        // もう作った音には、新しい長さを渡す
+        let mut made = std::mem::take(&mut self.made);
+        for m in made.iter_mut() {
+            let dur = self.tied_dur(m.ev_idx, &m.note_idxs).unwrap_or(m.org_dur);
+            if dur != m.dur {
+                m.dur = dur;
+                m.note.borrow_mut().change_dur(dur);
+            }
+        }
+        self.made = made;
     }
     /// まだ鳴らしていない最初のイベントの、データの頭からの tick
     pub fn next_tick_in_phrase(&self) -> i32 {

@@ -119,6 +119,9 @@ struct PhrLoopWrapper {
     nobar: bool,   // 前が鳴り終わった直後から始まれるか（表示の数え方にも使う）
     decided: bool, // 次のループで何を鳴らすかを決めた
     phrase: Rc<RefCell<PhraseLoop>>,
+    head_ties: Vec<HeadTie>,
+    /// 先頭にタイがあるとき、そのタイで音を伸ばした、前のフレーズ
+    tie_src: Option<Rc<RefCell<PhraseLoop>>>,
 }
 impl PhrLoopWrapper {
     fn new(
@@ -171,6 +174,16 @@ impl PhrLoopWrapper {
             nobar: stock.phr.nobar,
             decided: period == 0, // 周期のないものは繰り返さない
             phrase,
+            head_ties: stock.phr.head_ties.clone(),
+            tie_src: None,
+        }
+    }
+    /// join から始まるフレーズのタイがつながる相手。
+    /// それまでに自分の音がなければ（先頭のタイが続いていれば）、自分がつながった相手
+    fn tie_target(&self, join: AbsTick) -> &Rc<RefCell<PhraseLoop>> {
+        match &self.tie_src {
+            Some(src) if !self.phrase.borrow().has_evt_before(join) => src,
+            _ => &self.phrase,
         }
     }
     fn set_destroy(&self) {
@@ -390,6 +403,7 @@ impl PhrLoopManager {
         }
         // まだ鳴っていない最初のイベントの、データの頭からの tick
         let resume = w.phrase.borrow().next_tick_in_phrase();
+        self.cancel_ties(w.body_start);
         // 古い instance は消す（すでに鳴っている音はそのまま鳴る）
         if self.a_is_gened_last {
             self.del_a();
@@ -801,7 +815,17 @@ impl PhrLoopManager {
             inst.decided = true;
             inst.phrase.borrow_mut().cut_at(at);
         }
+        self.cancel_ties(at);
         self.del_at = Some(at);
+    }
+    /// at かそれより後に始まるフレーズのタイで、伸ばした音を元に戻す
+    fn cancel_ties(&self, at: AbsTick) {
+        for inst in [self.phr_instance_a.as_ref(), self.phr_instance_b.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            inst.tie_target(at).borrow_mut().set_ties(at, &[]);
+        }
     }
     /// 小節頭のあとで分かった、body から始まる Variation（0: なし）を予約する
     pub fn reserve_variation(&mut self, vari_num: usize, body: AbsTick) {
@@ -897,7 +921,8 @@ impl PhrLoopManager {
         estk: &mut ElapseStack,
         pbp: PartBasicPrm,
     ) {
-        self.gen_instance(body, estk, pbp);
+        let midway = (now >= body).then_some(now);
+        self.make_instance(body, midway, estk, pbp);
         if let Some(nw) = self.last_gen_mut()
             && nw.origin < now
         {
@@ -930,9 +955,44 @@ impl PhrLoopManager {
         };
         self.gen_instance_after(w.body_start, now, estk, pbp);
     }
+    /// 本体の途中から鳴らすとき、フレーズ先頭のタイはつなげない（その長さだけ休む）。
+    /// 同じ時点から始まる、先頭のタイが同じフレーズを差し替えるとき（Resend など）は、
+    /// 今までのつながりをそのままにして、つながっている相手を返す。ほかは、now より後のタイを取り消す
+    fn keep_ties(&self, body: AbsTick, now: AbsTick) -> Option<Rc<RefCell<PhraseLoop>>> {
+        let head_ties = &self.phr_stock[self.phr_idx].phr.head_ties;
+        let insts = || {
+            [&self.phr_instance_a, &self.phr_instance_b]
+                .into_iter()
+                .flatten()
+        };
+        let src = insts()
+            .find(|w| w.body_start == body && w.head_ties == *head_ties)
+            .and_then(|w| w.tie_src.clone());
+        if src.is_none() {
+            self.cancel_ties(now + 1);
+        } else if let Some(at) = insts().map(|w| w.body_start).filter(|b| *b > body).min() {
+            self.cancel_ties(at);
+        }
+        src
+    }
     /// phr_stock[phr_idx] から、body の時点で本体を始める instance を、A/B 交互に生成する。
     /// body の時点かそれより後から本体を始める instance は置き換え、それより前からの instance は body で終わらせる
     fn gen_instance(&mut self, body: AbsTick, estk: &mut ElapseStack, pbp: PartBasicPrm) {
+        self.make_instance(body, None, estk, pbp);
+    }
+    /// gen_instance の本体。midway: 本体の途中から鳴らすときの、今の時点
+    fn make_instance(
+        &mut self,
+        body: AbsTick,
+        midway: Option<AbsTick>,
+        estk: &mut ElapseStack,
+        pbp: PartBasicPrm,
+    ) {
+        if self.phr_idx >= self.phr_stock.len() {
+            self.phr_idx = 0;
+        }
+        let kept_src = midway.and_then(|now| self.keep_ties(body, now));
+
         fn retire(inst: &mut Option<PhrLoopWrapper>, body: AbsTick) {
             if let Some(w) = inst {
                 if w.body_start >= body {
@@ -952,17 +1012,25 @@ impl PhrLoopManager {
             (Some(_), None) => false,
             _ => !self.a_is_gened_last,
         };
-        if self.phr_idx >= self.phr_stock.len() {
-            self.phr_idx = 0;
-        }
-
         // 現在の Phrase Data を取得（コピーせず参照する）
         let stock = &self.phr_stock[self.phr_idx];
         let beat_tick = estk.tg().get_beat_tick();
         let evts = beat_filter(&stock.phr.evts, estk.get_bpm(), beat_tick.0, beat_tick.1); // Beat Filter 処理
 
+        // 前のフレーズの音を、先頭のタイで伸ばす
+        let tie_src = if midway.is_some() {
+            kept_src
+        } else {
+            [&self.phr_instance_a, &self.phr_instance_b]
+                .into_iter()
+                .flatten()
+                .max_by_key(|w| w.body_start)
+                .map(|w| Rc::clone(w.tie_target(body)))
+                .inspect(|src| src.borrow_mut().set_ties(body, &stock.phr.head_ties))
+        };
+
         // Phrase Loop Wrapper を生成
-        let pinst = PhrLoopWrapper::new(
+        let mut pinst = PhrLoopWrapper::new(
             body,
             pbp,
             self.loop_id + 1, // loop_id をインクリメント
@@ -971,6 +1039,7 @@ impl PhrLoopManager {
             (stock, evts),
             estk.tg().meter_map(),
         );
+        pinst.tie_src = tie_src.filter(|_| !pinst.head_ties.is_empty());
         let elps: Rc<RefCell<dyn Elapse>> = pinst.phrase.clone();
         estk.add_elapse(elps);
         if use_a {

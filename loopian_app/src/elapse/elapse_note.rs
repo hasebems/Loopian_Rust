@@ -102,6 +102,7 @@ pub struct GenericNote<T: NoteType> {
     keynote: u8,
     real_note: u8,
     noteon_started: bool,
+    noteon_at: Option<(AbsTick, i16, Meter)>, // Note On の予定の時点と、そのときの bpm、拍子
     destroy: bool,
     flow: bool,
     next: NextTick,
@@ -113,6 +114,7 @@ pub struct GenericNote<T: NoteType> {
 
 impl<T: NoteType> GenericNote<T> {
     const MIN_AVILABLE_VELO: i32 = 30;
+    const MAX_SHORTEN: i32 = 240; // LOOP_MARGIN より短くする
 
     pub fn new(
         sid: u32,
@@ -148,6 +150,7 @@ impl<T: NoteType> GenericNote<T> {
             keynote: prm.keynote,
             real_note: 0,
             noteon_started: false,
+            noteon_at: None,
             destroy: false,
             flow: prm.flow,
             next: NextTick::At(prm.evt_tick),
@@ -172,7 +175,8 @@ impl<T: NoteType> GenericNote<T> {
 
     fn auto_duration(bpm: i16, meter: Meter, dur: i32) -> i32 {
         // 0.3 秒以内の音価なら、音価はそのまま
-        // それ以上の音価なら、10%程度短くなる
+        // それ以上の音価なら、10%程度短くなる。ただし、タイで伸ばした長い音が、
+        // 次のフレーズのタイを受け取る前に切れないように、短くするのは MAX_SHORTEN まで
         // bpm が 30 ～ 300 の範囲に収まるように調整(fermata のbpm=0に反応しない)
         let bpm = bpm.clamp(30, 300) as f32;
         let beat_per_sec = bpm / 60.0;
@@ -183,7 +187,8 @@ impl<T: NoteType> GenericNote<T> {
         } else {
             sec
         };
-        (real_sec * bpm * 1920.0 / (60.0 * (meter.1 as f32))) as i32
+        let real = (real_sec * bpm * 1920.0 / (60.0 * (meter.1 as f32))) as i32;
+        real.max(dur - Self::MAX_SHORTEN)
     }
 
     fn timing_reached(&self, crnt_: &CrntTick) -> bool {
@@ -292,6 +297,7 @@ impl<T: NoteType> Elapse for GenericNote<T> {
                 }
                 // note off は、note on の予定の時点から duration 後
                 if let NextTick::At(t) = self.next {
+                    self.noteon_at = Some((t, estk.tg().get_bpm(), estk.tg().get_meter()));
                     self.next = NextTick::At(t + self.duration);
                 }
             } else {
@@ -300,6 +306,16 @@ impl<T: NoteType> Elapse for GenericNote<T> {
         }
     }
     fn rcv_sp(&mut self, _msg: ElapseMsg, _msg_data: u8) {}
+    fn change_dur(&mut self, dur: i32) {
+        if self.destroy {
+            return; // もう止まった音
+        }
+        self.duration = dur;
+        if let Some((at, bpm, meter)) = self.noteon_at {
+            self.duration = Self::auto_duration(bpm, meter, dur);
+            self.next = NextTick::At(at + self.duration);
+        }
+    }
     fn destroy_me(&self) -> bool {
         self.destroy
     } // 自クラスが役割を終えた時に True を返す
