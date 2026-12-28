@@ -37,6 +37,7 @@
     - [Part Specification Notation](#part-specification-notation)
     - [Phrase Parallel Specification](#phrase-parallel-specification)
     - [Variation Function](#variation-function)
+    - [Specifying a Measure Number](#specifying-a-measure-number)
 - [Other Phrase Functions](#other-phrase-functions)
     - [Cluster Memory Function](#cluster-memory-function)
     - [Multiple Phrase Addition Input Function](#multiple-phrase-addition-input-function)
@@ -197,7 +198,11 @@ This document explains all features of Loopian.
 - `[note].fn1().fn2()`: Phrase input format
 - *note*: Input scale degree, note value expression, and volume information for each note
     - Notes written here are played in loop
-    - If you enter a phrase that is as long as or longer than the current one during playback, playback switches to the same position in the new phrase's loop right after the input. Notes already sounding keep sounding
+    - If you enter a phrase during playback, it starts from its beginning after the current phrase has finished
+- `[note]>`: With `>` at the end, playback switches to the same position in the new phrase's loop right after the input (chasing playback)
+    - To add functions, write `[note]>.dyn(f)`
+    - If the new phrase is shorter than the current one, or if a longer phrase is entered during the last measure, it works the same as without `>`
+    - Cannot be added to a Variation, `@msr(M)=`, or pedal parts
 - *fn*: Functions (note modulation functions, musical expression functions)
     - Functions are optional
     - Multiple functions can be appended, connected by `.`
@@ -262,6 +267,12 @@ This document explains all features of Loopian.
 - `hd_e`: Tie half note and eighth note
     - Can cross measures like `qd/_e` (tie)
     - Reference note value changes to the note value of the note after the tie
+- Writing `_`, `.`, or `o` without a scale degree at the start of a measure extends the last note of the previous measure
+    - Write note values as in `_h` or `_h_e`. `_o` extends until the end of the measure. Write four beats as `_h_h` (the `.` in `_h.` is ignored with a warning)
+    - `[hd,dms/_qm,r]`: Writing a scale degree after `_` extends only that note of the chord
+    - At the start of a Phrase, it extends the last note of the Phrase played just before. When `[_q,s,l,t]` is played after `[d,r,m,f]`, `f` lasts two beats
+        - `[o]` extends the note for a whole measure
+        - It becomes a rest instead when the previous note does not last until the end of the measure, when the previous phrase ends with a Dynamic Pattern, in a phrase with anacrusis, or when switched midway with `[..]>`
 
 ### Anacrusis Expression Function
 - `[An:.....]`: At the beginning, writing A and any beat number allows you to write a phrase that starts from that beat as an anacrusis.
@@ -299,7 +310,7 @@ This document explains all features of Loopian.
     - `nobar()`: Do not divide the phrase by bar lines; the length of the notes as written becomes the phrase length, and the phrase starts right after the previous phrase (itself or a Variation) has finished (without it, it starts at the start of the next measure)
         - Bar lines (`/`, `|`) are used only to mark a tie at the start of a measure (`/_`). Notes are not cut at bar lines
         - The first time, it starts at the start of the measure after the input or play. `sync` returns it to its beginning at the start of the next measure
-        - Cannot be used with anacrusis (`An:`). Cannot be added to a Variation (`@n=`) or `@msr(M)=` (`nobar() can't be used for variation!` is shown and the input is ignored)
+        - Cannot be used with anacrusis (`An:`). Cannot be added to a Variation (`@n=`) (`nobar() can't be used for variation!` is shown and the input is ignored)
         - The part display shows only the position within the loop
         - A phrase with `nobar()` does not need to be divided by bar lines
     - `asMin()` or `as(VI)`: When parallel is specified, treat Phrase as VI scale and move in parallel based on difference from VI
@@ -455,7 +466,7 @@ This document explains all features of Loopian.
     - Use `para()` when you want to apply parallel to the entire phrase, and `<...>p` when you want to apply it only to part of the phrase
 
 ### Variation Function
-- The Variation function allows inputting multiple Phrases to one part and specifying their playback order in Composition or playing them at specific measures
+- The Variation function allows inputting multiple Phrases to one part and specifying their playback order in Composition
     - This enables playing different Phrases periodically within a Loop
 - `@n=[..]`: Add Variation by adding @n (n is number 1-9) at beginning of Phrase specification
 - Added Variation Phrases can be specified in Composition as follows:
@@ -463,8 +474,14 @@ This document explains all features of Loopian.
     - When writing only `@n` without chord specification, the chord is treated the same as when nothing was written
     - When specified in Composition, interrupts previous Phrase even if mid-way and plays Variation Phrase
     - Even if Composition ends before Phrase, continues playing if Variation Phrase remains
-- When playing at a specific measure, write `@msr(M)=[..]` and write the measure number in place of M
 - After the Variation Phrase ends, if no new Variation is specified, normal Phrase playback resumes
+
+### Specifying a Measure Number
+- `@msr(M)=[..]`: Input a Phrase that starts at the beginning of measure M
+    - Playback switches at measure M even if the previous Phrase is mid-way. Without `//`, it repeats until the next Phrase starts
+    - Entering again for the same measure of the same part replaces the previous one
+    - It remains after playback stops, and is played the same way next time. `clear` deletes it
+- In a file, writing it under `!msr(M)` has the same meaning (see [File Description Rules](#file-description-rules))
 
 ## Other Phrase Functions
 
@@ -502,7 +519,7 @@ This document explains all features of Loopian.
     - The `/load` folder is created automatically in the application folder when you enter a load command for the first time
 - You can also create subfolders under `/load` and place files there
     - To load a file from a subfolder, specify the subfolder name `xxx` with `set.path(xxx)` before loading
-- `!play` (or `!p`): Transfers content loaded from a file
+- `!transmit` (or `!t`): Transfers content loaded from a file
     - Valid lines after `!blk(..)` and `!msr(n)` (described later) are not played
     - Lines using `!rd(..)` (described later) are not played
 - `!history.`*filename* (or `!h.`*filename*): Loads the specified file into history only
@@ -514,16 +531,17 @@ This document explains all features of Loopian.
 - Each line in a file represents a single command that can be entered in the Input Window
 - Lines beginning with `//` are treated as comments and are not loaded
 - A blank line marks the end of the effect of `!`-based notations described below
-- Lines after `!msr(n)` are transferred so they arrive in time for beat 1 of measure n
-    - In practice, transfer starts when fewer than 240 ticks remain in measure n-1
-    - Even if there is a wait during loading and it is treated as automatic loading, users can still enter input in the Input Window
+- Lines after `!msr(n)` are transferred automatically during measure n-1 and take effect from the start of measure n
+    - Phrases, Compositions, and pedals start at measure n even if the previous ones are mid-way. You can write one measure at a time, and mix in Phrases of two or more measures
+    - Can be used together with `@msr(M)=[..]`
+    - Users can still enter input in the Input Window during playback
 - If a line is written as `!rd(n): xxx` in a file, then after loading the file, entering `!rd(n)` in the Input Window automatically inputs `xxx` (n can be any number)
 - `!blk(a)`: Transfers lines starting from the line that begins with `!blk(a)` until the next blank line, or until another `!blk` or `!msr` appears
 - `!blk(a,T,S..)`: You can substitute arbitrary strings within a block by increasing the number of arguments to two or more (e.g., T, S)
     - First, write `!blk(a,T)` in the file (`a` is the block name and `T` is the substitution variable), then write `T` in later lines where replacement should occur
     - For example, when you issue `!blk(a,R1)`, `T` in block `a` is replaced with `R1`
 - `!msr(n)`: After entering this, running the `resume` command starts playback from the line that begins with `!msr(n)`
-    - Under some conditions, such as files written assuming Loop playback, accurate playback from a middle measure is not guaranteed
+    - Playback starts in the same state as if played from the beginning, and Phrases continuing from earlier measures start mid-way. However, ties from the previous measure are not connected
 - `!clear` (or `!c`) clears all content loaded from the file
 
 ### File Conversion
@@ -697,7 +715,7 @@ This document explains all features of Loopian.
     1. Launch Loopian
     1. Specify folder name(xxx) containing song data with `set.path(xxx)`
     1. Specify song data with `!l.yyy` (to play yyy.lpn, specify only yyy)
-    1. Transfer loaded data from a file with `!play` or `!p`
+    1. Transfer loaded data from a file with `!transmit` or `!t`
     1. Play with `play` or `p`
     1. After playback, stop with `stop` or `.`
 - To play from middle of measure:
@@ -712,17 +730,15 @@ This document explains all features of Loopian.
     1. Write necessary settings, such as set commands, at the beginning for song playback
         - Write clear at start, then set meter, key, bpm
         - Set graph as needed so screen doesn't depend on state before load
-    1. Input song data by part using Variation function's `@msr(M)=[]` (part division notation)
+    1. Input song data by part using `@msr(M)=[]` (part division notation)
     1. Comment out parts as needed to mute unnecessary parts for confirmation
     1. For playback, input `!l.*filename*.msr(n)` (n is measure number) then `resume` to play from arbitrary measure number for checking input content (filename can be omitted from second time)
-        - Can split into `!l`,`set.msr(M)`,`resume` but won't work well for mid-loading when using `!msr(M)`
+        - Can also be split into `!l`,`!t`,`set.msr(M)`,`resume`
     1. After inputting all parts, rearrange parts in measure order and rewrite with `!msr(M)=[]` notation (chronological notation)
         - `!cnv2tl` command available to automatically convert part division notation to chronological notation
         - This notation is more visually enjoyable as it loads sequentially during automatic loading at playback
     1. Add tempo changes etc.
-- Notes on Phrase input:
-    - Currently, ties across measures must be written in the same line
-        - May not be possible to write entire song one measure per line
+- Ties across measures can be written by putting `_` at the start of the next Phrase, so an entire song can be written one measure per line
 
 ## Automatic Internal Application Processes
 
