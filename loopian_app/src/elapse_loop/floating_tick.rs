@@ -21,7 +21,8 @@ impl FloatingTick {
         120 // Tick の前への最大散らし幅
     }
     pub const fn note_time_dispersed() -> f64 {
-        0.005 // sec の散らし幅の標準偏差
+        // sec の散らし幅の標準偏差（テストでは、時点を比べられるように散らさない）
+        if cfg!(test) { 0.0 } else { 0.005 }
     }
 
     pub fn new(floating: bool) -> Self {

@@ -74,6 +74,8 @@ pub struct ElapseStack {
     limit_for_deb: i32,
     part_ui_old: [bool; MAX_KBD_PART + MAX_VIOLIN_PART],
     direct_notes: Vec<DirectNote>, // 直接演奏で鳴らしている音
+    #[cfg(test)]
+    pub midi_log: Vec<(super::meter_map::AbsTick, u8, u8)>, // 出力した MIDI（時点, status, data1）
 }
 /// 直接演奏で鳴らしている音
 /// Note Off は、Note On のときに送った音番号・ch で送る（あとで key が変わっても正しい音が止まる）
@@ -100,10 +102,26 @@ fn gen_midirx_thread() -> (Receiver<ElpsMsg>, Sender<ElpsMsg>) {
 }
 impl ElapseStack {
     pub fn new(ui_hndr: mpsc::Sender<UiMsg>) -> Self {
-        let (c, e) = MidiTx::connect();
+        let (mdx, e) = MidiTx::connect();
         if let Some(err) = e {
             println!("{}", err);
         }
+        Self::with_midi(ui_hndr, mdx, gen_midirx_thread())
+    }
+    /// MIDI につながないもの（テスト用）。出力は midi_log に残る
+    #[cfg(test)]
+    pub fn without_midi(ui_hndr: mpsc::Sender<UiMsg>) -> Self {
+        let (txmsg, rxmsg) = mpsc::channel();
+        let (txctrl, rxctrl) = mpsc::channel();
+        // 相手がいなくなると送信がエラーになるので、終わりまで残す
+        std::mem::forget((txmsg, rxctrl));
+        Self::with_midi(ui_hndr, MidiTx::unconnected(), (rxmsg, txctrl))
+    }
+    fn with_midi(
+        ui_hndr: mpsc::Sender<UiMsg>,
+        mdx: MidiTx,
+        (rx_hndr, tx_ctrl): (Receiver<ElpsMsg>, Sender<ElpsMsg>),
+    ) -> Self {
         let mut piano_part = Vec::new();
         let mut pedal_part = Vec::new();
         let mut violin_part = Vec::new();
@@ -146,7 +164,6 @@ impl ElapseStack {
         violin_part.push(Rc::clone(&pt));
         elapse_vec.push(pt as Rc<RefCell<dyn Elapse>>);
 
-        let (rx_hndr, tx_ctrl) = gen_midirx_thread();
         let next_seq = elapse_vec.len() as u64;
         let elapse_vec = elapse_vec
             .into_iter()
@@ -160,7 +177,7 @@ impl ElapseStack {
             ui_hndr,
             rx_hndr,
             tx_ctrl,
-            mdx: c,
+            mdx,
             crnt_time: Instant::now(),
             last_crnt_tick: CrntTick::new(),
             bpm_stock: DEFAULT_BPM,
@@ -180,6 +197,8 @@ impl ElapseStack {
             limit_for_deb: 0,
             part_ui_old: [false; MAX_KBD_PART + MAX_VIOLIN_PART],
             direct_notes: Vec::new(),
+            #[cfg(test)]
+            midi_log: Vec::new(),
         }
     }
     pub fn add_elapse(&mut self, elps: Rc<RefCell<dyn Elapse>>) {
@@ -244,9 +263,15 @@ impl ElapseStack {
         }
     }
     pub fn midi_out(&mut self, status: u8, data1: u8, data2: u8) {
+        #[cfg(test)]
+        self.midi_log
+            .push((self.tg.get_crnt_tick().tick, status, data1));
         self.mdx.midi_out(status, data1, data2, true, true);
     }
     pub fn midi_out2(&mut self, status: u8, data1: u8, data2: u8) {
+        #[cfg(test)]
+        self.midi_log
+            .push((self.tg.get_crnt_tick().tick, status, data1));
         self.mdx.midi_out(status, data1, data2, false, true);
     }
     pub fn midi_out_flow(&mut self, status: u8, data1: u8, data2: u8) {
@@ -305,7 +330,11 @@ impl ElapseStack {
         }
     }
     pub fn periodic(&mut self, msg: Result<ElpsMsg, TryRecvError>) -> bool {
-        self.crnt_time = Instant::now();
+        self.periodic_at(msg, Instant::now())
+    }
+    /// now: 今の時刻（テストでは模擬の時刻を渡す）
+    pub fn periodic_at(&mut self, msg: Result<ElpsMsg, TryRecvError>, now: Instant) -> bool {
+        self.crnt_time = now;
 
         // message 受信処理
         // 直接演奏は Elapse の予定を変えないので、入れ直さない

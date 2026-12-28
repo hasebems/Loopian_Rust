@@ -26,6 +26,10 @@ pub enum PhraseCmdError {
     /// 保留中の []+ バッファと異なる、明示的な宛先(Part./@n=/@msr()=)を
     /// 伴う「閉じ」入力が来た場合のエラー。保留中バッファは破棄しない。
     PendingMismatch,
+    /// 追いかけ再生の `>` が、`]` のすぐ後ろにない（`]+` の後ろ、関数の後ろなど）
+    InvalidChase,
+    /// 追いかけ再生の `>` を、variation・`@msr(M)=`・ペダルに付けた
+    ChaseNotAllowed,
 }
 
 /// []+ の入力がどこへ格納されるべきかを表す、格納先非依存の宛先。
@@ -108,6 +112,26 @@ fn try_extend_additional(raw: &mut String, input_vec: &[String]) {
         } else {
             *raw += &first[1..(first_len - 2)];
         }
+    }
+}
+/// フレーズの入力から、追いかけ再生の `>`（`[..]>`）を取り除き、付いていたかを返す
+pub fn take_chase_mark(tokens: &mut [String]) -> Result<bool, PhraseCmdError> {
+    let Some(first) = tokens.first_mut() else {
+        return Ok(false);
+    };
+    let chase = first.ends_with("]>");
+    if chase {
+        first.pop();
+    }
+    // `]` の後ろに、ほかの `>` があってはいけない
+    let after_bracket = first.find(']').map_or("", |i| &first[i..]);
+    if after_bracket.contains('>')
+        || tokens[1..].iter().any(|t| t.contains('>'))
+        || (chase && is_opening_pattern(tokens))
+    {
+        Err(PhraseCmdError::InvalidChase)
+    } else {
+        Ok(chase)
     }
 }
 /// 保留中の `raw` と、「閉じ」入力(`]` で終わり `+` を伴わない)を結合する。
@@ -265,6 +289,20 @@ impl SeqDataStock {
         } else {
             // 保留なし、かつ []+ を伴わない通常入力: そのまま確定。
             PendingResult::Resolved(dest, tokens)
+        }
+    }
+    /// この入力に追いかけ再生の `>` を付けられるか。付けられるのは、鍵盤・Violin の Normal だけ
+    /// （`explicit`・`dest` は resolve_or_buffer_phrase と同じ。保留を閉じる入力なら、保留中の宛先で決まる）
+    pub fn chase_allowed(&self, explicit: bool, dest: &PhraseDest) -> bool {
+        let dest = match &self.pending {
+            Some(pending) if !explicit => &pending.dest,
+            _ => dest,
+        };
+        match dest {
+            PhraseDest::Part(parts, PhraseAs::Normal) => {
+                !parts.iter().any(|p| (DAMPER_PART..=SHIFT_PART).contains(p))
+            }
+            _ => false,
         }
     }
     /// 解決済みの生テキストを、part 別ストレージ(pdt/pdldt)へ格納する。
@@ -723,6 +761,7 @@ impl DataStock for PhraseDataStock {
                     Some(v) => v,
                     None => PhraseAs::Normal,
                 },
+                start: PhrStart::default(), // 送るときに決める（MessageSender）
                 auftakt: self.auftakt,
                 msr_tick: self.meter.tick_for_onemsr as i16,
             },
@@ -862,6 +901,7 @@ impl DataStock for PedalDataStock {
                 evts: self.pdl.clone(),
                 ana: Vec::new(),
                 vari: PhraseAs::default(),
+                start: PhrStart::default(),
                 auftakt: 0,
                 // whole_tick を小節数に直すのに使う
                 msr_tick: self.meter.tick_for_onemsr as i16,

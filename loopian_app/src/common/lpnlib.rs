@@ -472,6 +472,18 @@ pub enum PhraseAs {
     Variation(usize), // 1..9:variation
     Measure(usize),   // 1..:measure number
 }
+/// 再生中に Normal のフレーズを受け取ったときの始まり方
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum PhrStart {
+    /// `[..]`: 今鳴っているフレーズ（ループの今の周）が終わったら、頭から
+    #[default]
+    LoopEnd,
+    /// `[..]>`: すぐに、鳴っているループの中の位置を保って差し替える（追いかけ再生）
+    Chase,
+    /// oct・bpm などが変わって作り直した、入力済みのフレーズ。Chase と同じだが、
+    /// 入力済みのフレーズがまだ始まっていなければ（LoopEnd で待っていれば）、始まる時点は変えない
+    Resend,
+}
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
 pub struct PhrData {
     pub whole_tick: i16,
@@ -483,7 +495,8 @@ pub struct PhrData {
     pub evts: Vec<PhrEvt>,
     pub ana: Vec<AnaEvt>,
     pub vari: PhraseAs,
-    pub auftakt: i16, // 0:no auftakt, 1..:auftakt(beat number)
+    pub start: PhrStart, // Normal だけで使う
+    pub auftakt: i16,    // 0:no auftakt, 1..:auftakt(beat number)
     /// 入力を読んだときの 1 小節の tick。拍子を変えても、データはこの拍子で読んだまま鳴らす
     /// （弱起の長さ、ペダルのデータの小節数に使う）
     pub msr_tick: i16,
@@ -497,6 +510,7 @@ impl PhrData {
             evts: Vec::new(),
             ana: Vec::new(),
             vari: PhraseAs::Normal,
+            start: PhrStart::default(),
             auftakt: 0,
             msr_tick: 0,
         }

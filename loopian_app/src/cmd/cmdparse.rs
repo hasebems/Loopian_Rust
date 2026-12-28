@@ -65,6 +65,12 @@ pub fn cmd_error_to_text(error: &CmdError) -> String {
         CmdError::Phrase(PhraseCmdError::NobarForVariation) => {
             "nobar() can't be used for variation!".to_string()
         }
+        CmdError::Phrase(PhraseCmdError::InvalidChase) => {
+            "'>' must be placed just after the last ']'!".to_string()
+        }
+        CmdError::Phrase(PhraseCmdError::ChaseNotAllowed) => {
+            "'>' can't be used for variation, msr and pedal!".to_string()
+        }
         CmdError::Phrase(_) => "what?".to_string(),
         CmdError::Composition(_) => "what?".to_string(),
     }
@@ -606,8 +612,17 @@ impl LoopianCmd {
         &mut self,
         explicit: bool,
         dest: PhraseDest,
-        tokens: Vec<String>,
+        mut tokens: Vec<String>,
     ) -> Result<String, CmdError> {
+        // `[..]>`: 追いかけ再生
+        let start = if take_chase_mark(&mut tokens).map_err(CmdError::Phrase)? {
+            if !self.dtstk.chase_allowed(explicit, &dest) {
+                return Err(CmdError::Phrase(PhraseCmdError::ChaseNotAllowed));
+            }
+            PhrStart::Chase
+        } else {
+            PhrStart::LoopEnd
+        };
         match self.dtstk.resolve_or_buffer_phrase(explicit, dest, tokens) {
             PendingResult::Buffered => Ok("Keep Phrase as being unified phrase!".to_string()),
             PendingResult::Replaced => {
@@ -616,7 +631,7 @@ impl LoopianCmd {
             PendingResult::Mismatch => Err(CmdError::Phrase(PhraseCmdError::PendingMismatch)),
             PendingResult::Resolved(PhraseDest::Part(parts, vari), combined) => {
                 for &part in &parts {
-                    self.apply_resolved_phrase(part, vari.clone(), combined.clone())?;
+                    self.apply_resolved_phrase(part, vari.clone(), start, combined.clone())?;
                 }
                 // ペダルのパートは小節・拍で読むので、はみ出しを確かめない
                 let is_phrase_part =
@@ -640,8 +655,12 @@ impl LoopianCmd {
                 // 参照済みのパートがあれば、そのパートへ再送する。
                 for part in self.dtstk.common_variation_subscribers(n) {
                     if self.dtstk.sync_common_variation_to_part(part, n) {
-                        self.sndr
-                            .send_phrase_to_elapse(part, PhraseAs::Variation(n), &self.dtstk);
+                        self.sndr.send_phrase_to_elapse(
+                            part,
+                            PhraseAs::Variation(n),
+                            PhrStart::default(),
+                            &self.dtstk,
+                        );
                     }
                 }
                 if overflow {
@@ -657,17 +676,20 @@ impl LoopianCmd {
         &mut self,
         part_num: usize,
         vari: PhraseAs,
+        start: PhrStart,
         msg_vec: Vec<String>,
     ) -> Result<(), CmdError> {
         self.dtstk
             .apply_phrase_data(part_num, vari.clone(), msg_vec)
             .map_err(CmdError::Phrase)?;
         if part_num < MAX_KBD_PART {
-            self.sndr.send_phrase_to_elapse(part_num, vari, &self.dtstk);
+            self.sndr
+                .send_phrase_to_elapse(part_num, vari, start, &self.dtstk);
         } else if (DAMPER_PART..=SHIFT_PART).contains(&part_num) {
             self.sndr.send_pedal_to_elapse(part_num, &self.dtstk);
         } else if (VIOLIN1..=VIOLIN2).contains(&part_num) {
-            self.sndr.send_phrase_to_elapse(part_num, vari, &self.dtstk);
+            self.sndr
+                .send_phrase_to_elapse(part_num, vari, start, &self.dtstk);
         }
         Ok(())
     }
@@ -689,8 +711,12 @@ impl LoopianCmd {
         // このパート向けに同期し、このタイミングで初めて elapse へ送信する。
         for vari in vari_refs {
             if self.dtstk.sync_common_variation_to_part(part_num, vari) {
-                self.sndr
-                    .send_phrase_to_elapse(part_num, PhraseAs::Variation(vari), &self.dtstk);
+                self.sndr.send_phrase_to_elapse(
+                    part_num,
+                    PhraseAs::Variation(vari),
+                    PhrStart::default(),
+                    &self.dtstk,
+                );
             }
         }
         Ok("Set Composition!".to_string())

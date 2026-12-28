@@ -28,16 +28,26 @@ impl MessageSender {
                     .get_pdstk(part, PhraseAs::Normal)
                     .filter(|p| !p.get_phr().is_empty())
                 {
-                    self.send_phrase_to_elapse(part, PhraseAs::Normal, gdt);
+                    self.send_phrase_to_elapse(part, PhraseAs::Normal, PhrStart::Resend, gdt);
                 }
             } else {
-                self.send_phrase_to_elapse(part, PhraseAs::Variation(i), gdt);
+                self.send_phrase_to_elapse(part, PhraseAs::Variation(i), PhrStart::default(), gdt);
             }
         }
     }
-    pub fn send_phrase_to_elapse(&self, part: usize, vari: PhraseAs, gdt: &SeqDataStock) {
+    pub fn send_phrase_to_elapse(
+        &self,
+        part: usize,
+        vari: PhraseAs,
+        start: PhrStart,
+        gdt: &SeqDataStock,
+    ) {
         if let Some(pdt) = gdt.get_pdstk(part, vari.clone()) {
-            self.send_msg_to_elapse(pdt.get_final(part as i16, Some(vari)));
+            let mut msg = pdt.get_final(part as i16, Some(vari));
+            if let ElpsMsg::Phr(_, dt) = &mut msg {
+                dt.start = start;
+            }
+            self.send_msg_to_elapse(msg);
         }
     }
     pub fn send_pedal_to_elapse(&self, part: usize, gdt: &SeqDataStock) {

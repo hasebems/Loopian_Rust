@@ -18,16 +18,20 @@ pub struct MidiTx {
 }
 
 impl MidiTx {
-    // 一つもつながらなければ、エラーメッセージを返す
-    pub fn connect() -> (Self, Option<String>) {
-        let mut this = MidiTx {
+    /// どこにもつながない（出力しても何もしない）
+    pub fn unconnected() -> Self {
+        MidiTx {
             tx_available: false,
             connection_tx1: None,
             connection_tx2: None,
             connection_tx_led1: None,
             connection_tx_led2: None,
             connection_ext_loopian: None,
-        };
+        }
+    }
+    // 一つもつながらなければ、エラーメッセージを返す
+    pub fn connect() -> (Self, Option<String>) {
+        let mut this = Self::unconnected();
 
         // Get an output port
         let out_ports;
