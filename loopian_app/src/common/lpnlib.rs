@@ -474,7 +474,6 @@ pub enum PhraseAs {
     #[default]
     Normal,
     Variation(usize), // 1..9:variation
-    Measure(usize),   // 1..:measure number
 }
 /// 再生中に Normal のフレーズを受け取ったときの始まり方
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]

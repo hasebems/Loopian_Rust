@@ -29,7 +29,7 @@ struct PhrStock {
     /// 4/4 なら、弱起なし 480、`A4:` 960、`A3:` 1440、`A2:` 1920（弱起の拍の制限で、1 小節を超えない）。
     /// 使うところ:
     /// - instance の開始（origin）= 本体の開始 − lead（`PhrLoopWrapper::new`）
-    /// - 次のループ・小節指定・Variation を決めて instance を作る時点 = その本体の開始 − lead
+    /// - 次のループ・小節の予定・Variation を決めて instance を作る時点 = その本体の開始 − lead
     ///   （`loop_decision`, `reserved_decision`）
     /// - 再生開始ののりしろ = 全パートの lead の最大（`start_lead` → `ElapseStack::start`）
     lead: i32,
@@ -208,10 +208,10 @@ pub struct PhrLoopManager {
     phr_instance_b: Option<PhrLoopWrapper>,
     a_is_gened_last: bool, // true: instance_a, false: instance_b
     begin_phr_ev: bool,
-    reserved_start: Option<(AbsTick, PhraseAs)>, // 小節指定・Variation の開始の予約（本体の開始, 使う Phrase）
-    new_phrase: bool,                            // 新しい Phrase に、次のループから切り替える
-    msr_start: Option<(AbsTick, PhrStock)>,      // 小節の予定から送られた Normal と、その本体の開始
-    del_at: Option<AbsTick>,                     // この時点で両方の instance を削除する
+    reserved_start: Option<(AbsTick, usize)>, // Variation の開始の予約（本体の開始, Variation 番号）
+    new_phrase: bool,                         // 新しい Phrase に、次のループから切り替える
+    msr_start: Option<(AbsTick, PhrStock)>,   // 小節の予定から送られた Normal と、その本体の開始
+    del_at: Option<AbsTick>,                  // この時点で両方の instance を削除する
     turnnote: i16,
     keynote_stock: Option<u8>, // 0-11
 }
@@ -254,14 +254,9 @@ impl PhrLoopManager {
             self.del_at = None;
         }
 
-        // 次の小節頭から始める Phrase（小節指定、Variation）を予約する
-        let next_msr = estk.tg().meter_map().to_msr_tick(body_next).0;
-        let msr_phr = PhraseAs::Measure(next_msr as usize);
-        let vari_phr = PhraseAs::Variation(vari_num);
-        if self.exists_same_vari(&msr_phr).is_some() {
-            self.reserved_start = Some((body_next, msr_phr));
-        } else if vari_num != 0 && self.exists_same_vari(&vari_phr).is_some() {
-            self.reserved_start = Some((body_next, vari_phr));
+        // 次の小節頭から始める Variation を予約する
+        if self.vari_idx(vari_num).is_some() {
+            self.reserved_start = Some((body_next, vari_num));
         }
         let reserved_next = matches!(self.reserved_start, Some((t, _)) if t == body_next);
 
@@ -290,12 +285,12 @@ impl PhrLoopManager {
                 self.begin_msr_start(None, estk, pbp);
                 continue;
             }
-            // 小節指定・Variation の開始
-            if let Some((body, vari)) = self.reserved_start.clone()
-                && self.reserved_decision(body, &vari) <= crnt_.tick
+            // Variation の開始
+            if let Some((body, vari)) = self.reserved_start
+                && self.reserved_decision(body, vari) <= crnt_.tick
             {
                 self.reserved_start = None;
-                if let Some(idx) = self.exists_same_vari(&vari) {
+                if let Some(idx) = self.vari_idx(vari) {
                     self.phr_idx = idx;
                     self.gen_instance(body, estk, pbp);
                 }
@@ -344,8 +339,7 @@ impl PhrLoopManager {
     pub fn next_decision(&self) -> Option<AbsTick> {
         let rsv = self
             .reserved_start
-            .as_ref()
-            .map(|(body, vari)| self.reserved_decision(*body, vari));
+            .map(|(body, vari)| self.reserved_decision(body, vari));
         let msr = self
             .msr_start
             .as_ref()
@@ -489,7 +483,7 @@ impl PhrLoopManager {
         }
     }
     /// 再生を始めるときに、鳴らし始める小節の頭より前に要る tick 数（このパートの lead の最大）
-    /// 最初にどのフレーズ（Normal・小節指定・Variation）を鳴らすかは start のあとで決まるので、すべての最大をとる
+    /// 最初にどのフレーズ（Normal・Variation）を鳴らすかは start のあとで決まるので、すべての最大をとる
     pub fn start_lead(&self) -> i32 {
         self.phr_stock
             .iter()
@@ -561,10 +555,10 @@ impl PhrLoopManager {
             w.end_msr_top
         }
     }
-    /// 小節指定・Variation の開始を決める時点（その instance の開始）
-    fn reserved_decision(&self, body: AbsTick, vari: &PhraseAs) -> AbsTick {
+    /// Variation の開始を決める時点（その instance の開始）
+    fn reserved_decision(&self, body: AbsTick, vari: usize) -> AbsTick {
         let lead = self
-            .exists_same_vari(vari)
+            .vari_idx(vari)
             .map_or(0, |idx| self.phr_stock[idx].lead);
         body + (-lead)
     }
@@ -734,10 +728,6 @@ impl PhrLoopManager {
                     self.phr_stock.push(stock); // 新規追加
                 }
             }
-            PhraseAs::Measure(_m) => {
-                // Measure 指定 Phrase
-                self.phr_stock.push(stock);
-            }
         }
     }
     /// 再生を始めたときの、最初の Normal。前の小節から始まっていたもの（Past）は、途中から鳴らす
@@ -829,14 +819,13 @@ impl PhrLoopManager {
     }
     /// 小節頭のあとで分かった、body から始まる Variation（0: なし）を予約する
     pub fn reserve_variation(&mut self, vari_num: usize, body: AbsTick) {
-        let vari = PhraseAs::Variation(vari_num);
-        if vari_num != 0 && self.exists_same_vari(&vari).is_some() {
-            let gened = self.phr_stock[self.phr_idx].phr.vari == vari
-                && self.crnt_phr().is_some_and(|w| w.body_start == body);
+        if let Some(idx) = self.vari_idx(vari_num) {
+            let gened =
+                self.phr_idx == idx && self.crnt_phr().is_some_and(|w| w.body_start == body);
             if !gened {
-                self.reserved_start = Some((body, vari));
+                self.reserved_start = Some((body, vari_num));
             }
-        } else if matches!(&self.reserved_start, Some((t, PhraseAs::Variation(_))) if *t == body) {
+        } else if matches!(self.reserved_start, Some((t, _)) if t == body) {
             self.reserved_start = None;
         }
     }
@@ -942,6 +931,13 @@ impl PhrLoopManager {
             let at = estk_.tg().meter_map().next_msr_top(crnt_.tick);
             self.end_phrase(at);
         }
+    }
+    /// Variation 番号（0: なし）の Phrase の、phr_stock の index
+    fn vari_idx(&self, vari_num: usize) -> Option<usize> {
+        if vari_num == 0 {
+            return None;
+        }
+        self.exists_same_vari(&PhraseAs::Variation(vari_num))
     }
     fn exists_same_vari(&self, vari: &PhraseAs) -> Option<usize> {
         self.phr_stock.iter().position(|st| st.phr.vari == *vari)

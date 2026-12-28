@@ -275,7 +275,7 @@ impl SeqDataStock {
         for i in 0..(MAX_KBD_PART + MAX_VIOLIN_PART) {
             let mut vari = Vec::new();
             let base_note = Self::default_base_note(i);
-            for _ in 0..(MAX_VARIATION + 1) {
+            for _ in 0..MAX_VARIATION {
                 vari.push(PhraseDataStock::new(base_note));
             }
             pd.push(vari);
@@ -297,7 +297,6 @@ impl SeqDataStock {
         let num = match vari {
             PhraseAs::Normal => 0,
             PhraseAs::Variation(v) => v,
-            PhraseAs::Measure(_m) => MAX_VARIATION,
         };
         let ptnum = ptnum(part);
         if self.pdt[ptnum][num].send_enable {
@@ -358,7 +357,6 @@ impl SeqDataStock {
             let num = match vari {
                 PhraseAs::Normal => 0,
                 PhraseAs::Variation(v) => v,
-                PhraseAs::Measure(_m) => MAX_VARIATION,
             };
             let ptnum = ptnum(part);
             // 弱起が今の拍子の 1 小節に収まらなければ、入力を受け付けず、前のフレーズを残す
@@ -494,7 +492,7 @@ impl SeqDataStock {
     }
     pub fn del_raw_phrase(&mut self, part: usize) {
         if part < MAX_KBD_PART {
-            for i in 0..(MAX_VARIATION + 1) {
+            for i in 0..MAX_VARIATION {
                 if self.pdt[part][i].set_raw(
                     "[]".to_string(),
                     Some(&self.cluster_memory),
@@ -510,7 +508,7 @@ impl SeqDataStock {
             }
         } else if (VIOLIN1..=VIOLIN2).contains(&part) {
             let ptnum = ptnum(part);
-            for i in 0..(MAX_VARIATION + 1) {
+            for i in 0..MAX_VARIATION {
                 if self.pdt[ptnum][i].set_raw(
                     "[]".to_string(),
                     Some(&self.cluster_memory),
@@ -792,7 +790,7 @@ impl DataStock for PhraseDataStock {
         }
     }
     fn get_final(&self, part: i16, vari: Option<PhraseAs>) -> ElpsMsg {
-        // variation・@msr(M)= は鳴り終わったら Normal に戻り、自分には戻らない。
+        // variation は鳴り終わったら Normal に戻り、自分には戻らない。
         // また小節頭で始まるので、nobar() は選べない（cmd が入力を受け付けない）
         let normal = vari == Some(PhraseAs::Normal);
         let do_loop = normal && self.do_loop;
