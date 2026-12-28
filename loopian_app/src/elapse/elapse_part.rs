@@ -79,13 +79,40 @@ impl Part {
             keynote: self.keynote,
             sync_flag: self.sync_next_msr_flag,
         };
+        let is_vari = matches!(msg.vari, PhraseAs::Variation(_));
         self.pm.rcv_phrase(msg, crnt_, estk_, pbp, self.during_play);
+        if is_vari {
+            self.review_variation(crnt_, estk_);
+        }
     }
     pub fn del_phr(&mut self) {
         self.pm.del_phrase();
     }
-    pub fn rcv_cmps_msg(&mut self, msg: CmpData, (msr, tick): (i32, i32)) {
+    pub fn rcv_cmps_msg(
+        &mut self,
+        msg: CmpData,
+        (msr, tick): (i32, i32),
+        crnt_: &CrntTick,
+        estk_: &ElapseStack,
+    ) {
         self.cm.rcv_cmp(msg, msr, tick);
+        self.review_variation(crnt_, estk_);
+    }
+    /// 次の小節から始まる composition（小節の予定）を受け取ったときは、
+    /// 小節頭で決めた次の小節の Variation を決め直す
+    fn review_variation(&mut self, crnt_: &CrntTick, estk_: &ElapseStack) {
+        if !self.during_play || self.start_flag {
+            return;
+        }
+        let mm = estk_.tg().meter_map();
+        let body_next = mm.next_msr_top(crnt_.tick);
+        let mut future = *crnt_;
+        future.msr = mm.to_msr_tick(body_next).0;
+        future.tick_in_msr = 0;
+        if self.cm.starts_at(future.msr) {
+            let vari_num = self.check_variation(&future);
+            self.pm.reserve_variation(vari_num, body_next);
+        }
     }
     /// CmpsLoopMediator を取得する
     pub fn get_cmps_med(&mut self) -> &mut CmpsLoopMediator {
@@ -209,19 +236,14 @@ impl Elapse for Part {
         if self.start_flag || crnt_.tick >= self.next_msr_top {
             // 小節先頭。start 直後は、鳴らし始める小節の前（開始ののりしろの間）
             let body_next = estk.tg().meter_map().next_msr_top(crnt_.tick);
+            let next_msr = estk.tg().meter_map().to_msr_tick(body_next).0;
             if self.start_flag {
-                let start_msr = estk.tg().meter_map().to_msr_tick(body_next).0;
-                self.cm.start(start_msr);
+                self.cm.start(next_msr);
             }
             self.cm.msrtop(crnt_, estk, pbp);
-            let vari_num = if self.start_flag {
-                // Start 直後
-                self.check_variation(crnt_)
-            } else {
-                let mut future = *crnt_;
-                future.msr += 1; // 次の小節の頭
-                self.check_variation(&future)
-            };
+            let mut future = *crnt_;
+            future.msr = next_msr; // 次の小節の頭（start 直後は、鳴らし始める小節）
+            let vari_num = self.check_variation(&future);
             self.pm.msrtop(crnt_, estk, pbp, vari_num, body_next);
             if !self.start_flag {
                 self.sync_next_msr_flag = false;

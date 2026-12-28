@@ -192,6 +192,7 @@ pub struct PedalPart {
     position: i16,
     pedal_msg: Option<PhrData>, // 次のループで鳴らすデータ（受け取った最新のもの）
     pedal_loop: Option<PedalLoopPos>, // 鳴らしているループ
+    begin_msr: Option<i32>,     // pedal_msg のループを、この小節から始める（小節の予定）
     state: PedalPos,            // ループで最後に出したペダルの状態
     sync: bool,
 
@@ -221,6 +222,7 @@ impl PedalPart {
             position: 127,
             pedal_msg: None,
             pedal_loop: None,
+            begin_msr: None,
             state: PedalPos::Off,
             sync: false,
 
@@ -372,8 +374,13 @@ impl PedalPart {
     }
     /// Pedal Part に PhrData メッセージを受信する。
     /// 鳴らしているループは、終わるまで続け、次のループから新しいデータにする。
+    /// 小節の予定から送られたものは、鳴らしているループの途中でも、その小節の頭から新しいデータにする。
     /// 空のデータ（`D.[]`）なら、次の小節頭からループをやめる
     pub fn rcv_phr_msg(&mut self, msg: PhrData, _crnt_: &CrntTick, _estk: &mut ElapseStack) {
+        self.begin_msr = match msg.start {
+            PhrStart::Msr(msr) => Some(msr),
+            _ => None,
+        };
         if msg.evts.is_empty() {
             self.pedal_msg = None;
             self.pedal_loop = None;
@@ -447,13 +454,30 @@ impl Elapse for PedalPart {
         let sync = std::mem::take(&mut self.sync);
         // ループが終わったとき、sync のとき、鳴らし始める小節の頭で、新しいループを始める。
         // 前のループはそこでやめるので、二つのループが重ならない
-        if self.pedal_loop.as_ref().is_none_or(|l| l.finished()) || sync || begin_at_start {
+        let begin_at_msr = self.begin_msr.is_some_and(|msr| msr <= crnt_.msr);
+        if begin_at_msr {
+            self.begin_msr = None;
+        }
+        if self.pedal_loop.as_ref().is_none_or(|l| l.finished())
+            || sync
+            || begin_at_start
+            || begin_at_msr
+        {
             self.pedal_loop = None;
-            if let Some(pmsg) = &self.pedal_msg {
-                self.pedal_loop = Some(PedalLoopPos::new(pmsg));
-                if !pmsg.do_loop {
+            if let Some(pmsg) = &mut self.pedal_msg {
+                let mut ploop = PedalLoopPos::new(pmsg);
+                // 前の小節から始まっていたもの（鳴らし始める小節だけ）
+                let past = match std::mem::take(&mut pmsg.start) {
+                    PhrStart::Past { msr, .. } if begin_at_start => msr,
+                    _ => 0,
+                };
+                if pmsg.do_loop {
+                    ploop.msr_in_loop = past % ploop.loop_msrs;
+                } else {
+                    ploop.msr_in_loop = past;
                     self.pedal_msg = None; // 1回限りの再生
                 }
+                self.pedal_loop = Some(ploop).filter(|l| !l.finished());
             }
         }
         if self.pedal_loop.is_some() {

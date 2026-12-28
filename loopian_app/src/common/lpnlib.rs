@@ -481,8 +481,13 @@ pub enum PhrStart {
     /// `[..]>`: すぐに、鳴っているループの中の位置を保って差し替える（追いかけ再生）
     Chase,
     /// oct・bpm などが変わって作り直した、入力済みのフレーズ。Chase と同じだが、
-    /// 入力済みのフレーズがまだ始まっていなければ（LoopEnd で待っていれば）、始まる時点は変えない
+    /// 入力済みのフレーズがまだ始まっていなければ（LoopEnd・Msr で待っていれば）、始まる時点は変えない
     Resend,
+    /// 小節の予定（`!msr(M)`・`@msr(M)=`）: M 小節目の頭から。鳴っているフレーズはそこで切る
+    Msr(i32),
+    /// 小節の予定のうち、再生を始める小節より前（か、その小節）から鳴っているはずのもの。再生を始める前に送る。
+    /// 始める小節の頭より tick 前（msr 小節前）に始まっていたものとして、途中から鳴らす
+    Past { tick: i32, msr: i32 },
 }
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
 pub struct PhrData {
@@ -660,6 +665,7 @@ pub enum ElpsMsg {
     Set(MsgSet),
     Efct(MsgEfct),
     SetMeter([i16; 2]),
+    SetMeterAt(i32, [i16; 2]), //  msr 小節目の頭から
     SetElasticity([i16; 2]),
     Phr(i16, PhrData),      //  Phr : part, (whole_tick,evts)
     PhrX(i16),              //  PhrX : part

@@ -291,6 +291,11 @@ pub struct CmpsLoopMediator {
     max_msr: i32,
     max_beat: i32,
     next_cmps: Option<Box<CompositionMap>>,
+    /// 受け取った composition（消すことを含む）を始める小節（小節の予定から送られたもの）。
+    /// None: 今のループの長さと比べて決める
+    reserve_msr: Option<i32>,
+    /// 鳴らし始める小節より前から始まっていたものとして、start の前倒しで作った cmps か
+    started_before: bool,
 }
 impl CmpsLoopMediator {
     pub fn new() -> Self {
@@ -305,16 +310,21 @@ impl CmpsLoopMediator {
             max_msr: 0,
             max_beat: 0,
             next_cmps: None,
+            reserve_msr: None,
+            started_before: false,
         }
     }
     /// start 直後の最初の msrtop の前に呼ぶ。start_msr: 鳴らし始める小節
     pub fn start(&mut self, start_msr: i32) {
         self.first_msr_num = start_msr;
         self.start_msr = Some(start_msr);
+        self.started_before = false;
         self.state_reserve = true;
     }
     pub fn msrtop(&mut self, crnt_: &CrntTick, estk: &mut ElapseStack, pbp: PartBasicPrm) {
-        if self.state_reserve {
+        // 受け取った composition を始める小節に、まだ着いていない
+        let not_yet = !self.is_next_ready(crnt_);
+        if self.state_reserve && (!not_yet || self.start_msr.is_some()) {
             // 前小節にて phrase/pattern 指定された時
             if self.before_start(crnt_) {
                 // start 直後（鳴らし始める小節の前）、Variation 判定が Chord より1小節早く必要になるため、
@@ -323,6 +333,10 @@ impl CmpsLoopMediator {
                 self.state_reserve = true;
             } else if self.start_msr.take().is_some() {
                 // 鳴らし始める小節の頭
+                self.state_reserve = not_yet;
+                self.new_loop(crnt_, estk);
+            } else if self.reserve_msr.is_some() {
+                // 小節の予定で、始める小節に着いた時
                 self.state_reserve = false;
                 self.new_loop(crnt_, estk);
             } else if self.max_msr == 0 {
@@ -352,12 +366,24 @@ impl CmpsLoopMediator {
                 // 同じ Loop.Obj を再生する
                 self.stay_loop(crnt_);
             } else {
+                let next = self.next_cmps.take();
                 self.clear_cmp_prm();
+                self.next_cmps = next.filter(|_| not_yet);
             }
         }
     }
+    /// 受け取った composition（あれば）を、crnt_ の小節から始めてよいか
+    fn is_next_ready(&self, crnt_: &CrntTick) -> bool {
+        self.reserve_msr
+            .is_none_or(|msr| msr <= self.loop_top_msr(crnt_))
+    }
+    /// 小節の予定から送られた composition を、msr 小節目から始めるか
+    pub fn starts_at(&self, msr: i32) -> bool {
+        self.reserve_msr == Some(msr)
+    }
     /// Composition Event を受け取り、CompositionMap を生成する
     pub fn rcv_cmp(&mut self, msg: CmpData, tick_for_onemsr: i32, tick_for_onebeat: i32) {
+        self.reserve_msr = (msg.measure != NOTHING).then_some(msg.measure as i32);
         if msg.evts.is_empty() && msg.whole_tick == 0 {
             self.next_cmps = None;
             self.clear_cmps_ev = true;
@@ -366,8 +392,12 @@ impl CmpsLoopMediator {
             let max_beat = (tick_for_onemsr / tick_for_onebeat) as usize;
             let mut nxt = CompositionMap::new(msg.evts, msg.whole_tick as i32, max_msr, max_beat);
             // 新しい CompositionMap の first_msr_num を設定
-            nxt.set_first_msr_num(self.first_msr_num + max_msr as i32);
+            nxt.set_first_msr_num(
+                self.reserve_msr
+                    .unwrap_or(self.first_msr_num + max_msr as i32),
+            );
             self.next_cmps = Some(Box::new(nxt));
+            self.clear_cmps_ev = false;
         }
         #[cfg(feature = "verbose")]
         println!("Received next_cmps > {:?}", self.next_cmps);
@@ -399,14 +429,25 @@ impl CmpsLoopMediator {
     }
     /// 新たに Loop Obj.を生成
     fn new_loop(&mut self, crnt_: &CrntTick, estk: &mut ElapseStack) {
-        if let Some(ref nxcmps) = self.next_cmps {
+        let ready = self.is_next_ready(crnt_);
+        if let Some(nxcmps) = self.next_cmps.as_ref().filter(|_| ready) {
             #[cfg(feature = "verbose")]
             println!(
                 "New Composition Loop! M:{:?},T:{:?}",
                 crnt_.msr, crnt_.tick_in_msr
             );
-            self.first_msr_num = self.loop_top_msr(crnt_); // 計測開始の更新
+            let top_msr = self.loop_top_msr(crnt_);
+            let start_msr = self.reserve_msr.take();
             self.max_msr = nxcmps.max_msr() as i32;
+            // 計測開始の更新。始まる小節を過ぎていれば、そこから繰り返していたものとして数える
+            let passed = start_msr.map_or(0, |s| (top_msr - s) / self.max_msr.max(1));
+            self.first_msr_num = start_msr.map_or(top_msr, |s| s + passed * self.max_msr.max(1));
+            self.started_before = self.first_msr_num < top_msr;
+            if passed > 0 && !self.do_loop {
+                // 1 回限りのものが、もう終わっている
+                self.clear_cmp_prm();
+                return;
+            }
 
             if self.max_msr == 0 {
                 self.state_reserve = true; // 次小節冒頭で呼ばれるように
@@ -418,13 +459,16 @@ impl CmpsLoopMediator {
                     cmp.set_first_msr_num(self.first_msr_num);
                 }
             }
-        } else if self.clear_cmps_ev {
+        } else if self.clear_cmps_ev && ready {
+            self.reserve_msr = None;
             self.clear_cmp_prm();
             self.clear_cmps_ev = false;
         } else {
             // next_cmps が空の場合: sync のとき、あるいは start 直後に前倒し生成した cmps を、
             // 鳴らし始める小節で確定させる時（self.cmps はそのまま再生し、first_msr_num のみ更新する）
-            self.first_msr_num = self.loop_top_msr(crnt_);
+            if !std::mem::take(&mut self.started_before) {
+                self.first_msr_num = self.loop_top_msr(crnt_);
+            }
             if let Some(ref mut cmp) = self.cmps {
                 cmp.set_first_msr_num(self.first_msr_num);
             }
@@ -483,6 +527,13 @@ impl CmpsLoopMediator {
         }
     }
     pub fn get_chord(&self, designated_: &CrntTick) -> (i16, i16) {
+        if self.reserve_msr.is_some_and(|msr| msr <= designated_.msr) {
+            // 小節の予定で、指定された小節までに次の composition が始まる
+            return self.next_cmps.as_ref().map_or((NO_ROOT, NO_TABLE), |cmp| {
+                let (msr, beat) = cmp.loop_msr_beat(designated_);
+                cmp.scan_chord(msr as usize, beat as usize)
+            });
+        }
         if designated_.msr >= self.first_msr_num + self.max_msr {
             // 指定された小節が、ループサイズを超えている場合 & 現在 Composition Loop が存在する場合
             if self.cmps.is_some()
@@ -508,7 +559,12 @@ impl CmpsLoopMediator {
         }
     }
     pub fn get_vari_num(&mut self, crnt_: &CrntTick) -> i16 {
-        if let Some(ref mut cmp) = self.cmps {
+        let cmps = if self.reserve_msr.is_some_and(|msr| msr <= crnt_.msr) {
+            &mut self.next_cmps
+        } else {
+            &mut self.cmps
+        };
+        if let Some(cmp) = cmps {
             cmp.gen_vari_num(crnt_)
         } else {
             0

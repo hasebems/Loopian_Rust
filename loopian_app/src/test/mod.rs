@@ -4,6 +4,7 @@ pub mod test_direct_play;
 pub mod test_elapse_queue;
 pub mod test_general;
 pub mod test_meter_map;
+pub mod test_msr_schedule;
 pub mod test_phr_start;
 pub mod test_tickgen;
 pub mod tickgen_ref;

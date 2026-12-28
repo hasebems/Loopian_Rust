@@ -107,7 +107,7 @@ impl Pair {
                 let m = Meter(n, d);
                 self.beat_stock = m;
                 if self.during_play {
-                    self.new.reserve_meter(m);
+                    self.new.reserve_meter(m, None);
                 } else {
                     self.new.set_meter(m);
                     self.old.change_beat_event(tick_for_onemsr(m), m);

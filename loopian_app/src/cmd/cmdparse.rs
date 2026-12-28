@@ -6,6 +6,7 @@
 use std::sync::mpsc;
 
 use super::input_txt::CmndRtn;
+use super::msr_schedule::*;
 use super::send_msg::*;
 use super::seq_stock::*;
 use super::txt2seq_ana::*;
@@ -161,10 +162,21 @@ pub fn classify_cmd(tokens: &[String]) -> CmdKind {
 }
 
 pub struct LoopianCmd {
-    during_play: bool,
-    indicator_key_stock: String,
-    input_part: usize,
+    pub(super) during_play: bool,
+    pub(super) indicator_key_stock: String,
+    pub(super) input_part: usize,
     path: Option<String>,
+    // 小節の予定（msr_schedule.rs）
+    pub(super) schedule: MsrSchedule,
+    pub(super) play_pos: PlayPos,
+    pub(super) next_msr: Option<i32>, // `set.msr`・`!msr` で指定した、次に resume で始まる小節
+    pub(super) base: Option<BaseState>,
+    pub(super) loading: bool, // ファイルの、最初の `!msr` より前の行を実行中
+    pub(super) mirroring: bool, // 予定を送る前の状態に、手入力を反映中
+    pub(super) sched_start: Option<SchedStart>, // 予定を実行中
+    pub(super) sched_pending: Option<PendingPhrase>, // 予定の中の、`]+` の続きを待つフレーズ
+    pub(super) oct_changed: Vec<usize>, // 予定でオクターブを変え、まだ送り直していないパート
+    pub(super) replies: Vec<SchedReply>,
     pub dtstk: SeqDataStock,
     pub sndr: MessageSender,
 }
@@ -175,6 +187,16 @@ impl LoopianCmd {
             indicator_key_stock: "C".to_string(),
             input_part: RIGHT1,
             path: None,
+            schedule: MsrSchedule::default(),
+            play_pos: PlayPos::default(),
+            next_msr: None,
+            base: None,
+            loading: false,
+            mirroring: false,
+            sched_start: None,
+            sched_pending: None,
+            oct_changed: Vec::new(),
+            replies: Vec::new(),
             dtstk: SeqDataStock::new(),
             sndr: MessageSender::new(msg_hndr),
         }
@@ -204,8 +226,11 @@ impl LoopianCmd {
     pub fn set_measure(&mut self, msr: i16) {
         self.sndr
             .send_msg_to_elapse(ElpsMsg::Set(MsgSet::CurrentMsr(msr)));
+        self.next_msr = Some(msr as i32);
+        self.during_play = false; // 再生中なら、演奏側で止まる
     }
-    pub fn send_clear(&self) {
+    pub fn send_clear(&mut self) {
+        self.clear_schedule();
         self.sndr.send_msg_to_elapse(ElpsMsg::Ctrl(MsgCtrl::Clear));
         println!("*** All data has been erased at Elapse thread! ***");
     }
@@ -220,13 +245,18 @@ impl LoopianCmd {
     }
     //*************************************************************************
     pub fn put_and_get_responce(&mut self, input_text: &str) -> Option<CmndRtn> {
-        match self.execute_command(input_text) {
+        let has_base = self.has_base();
+        let result = self.execute_command(input_text);
+        if has_base {
+            self.mirror_to_base(input_text);
+        }
+        match result {
             Ok(reply) => Some(CmndRtn(reply.text, reply.graphic)),
             Err(CmdError::InvalidInput) => None,
             Err(error) => Some(CmndRtn(cmd_error_to_text(&error), GraphicMsg::NoMsg)),
         }
     }
-    fn execute_command(&mut self, input_text: &str) -> CmdResult {
+    pub(super) fn execute_command(&mut self, input_text: &str) -> CmdResult {
         if input_text.is_empty() || !input_text.is_ascii() {
             return Err(CmdError::InvalidInput);
         }
@@ -384,8 +414,7 @@ impl LoopianCmd {
     fn cmd_play(&mut self) -> String {
         if !self.during_play {
             // play
-            self.sndr.send_msg_to_elapse(ElpsMsg::Ctrl(MsgCtrl::Start));
-            self.during_play = true;
+            self.start_play(1, false);
             "Phrase has started!".to_string()
         } else {
             "Playing now!".to_string()
@@ -398,8 +427,11 @@ impl LoopianCmd {
     }
     fn cmd_resume(&mut self) -> String {
         // fermata 中は再生中のままなので、再生中でも送る（fermata 中でなければ elapse が無視する）
-        self.sndr.send_msg_to_elapse(ElpsMsg::Ctrl(MsgCtrl::Resume));
-        self.during_play = true;
+        if self.during_play {
+            self.sndr.send_msg_to_elapse(ElpsMsg::Ctrl(MsgCtrl::Resume));
+        } else {
+            self.start_play(self.resume_msr(), true);
+        }
         "Resume!".to_string()
     }
     fn cmd_reconnect(&mut self) -> String {
@@ -458,15 +490,10 @@ impl LoopianCmd {
         if split_txt.len() == 2 {
             let len = split_txt[0].chars().count();
             if len >= 4 && &input_text[0..4] == "@msr" {
-                let msr;
-                if let Some(m) = extract_number_from_parentheses(&split_txt[0]) {
-                    msr = m;
-                } else {
-                    msr = 1;
-                }
+                let msr = msr_number(&split_txt[0]);
                 match self.dispatch_phrase(
                     true,
-                    PhraseDest::Part(vec![self.input_part], PhraseAs::Measure(msr)),
+                    PhraseDest::Msr(self.input_part, msr),
                     tokenize_cmd(&split_txt[1]),
                 ) {
                     Ok(text) => text,
@@ -503,8 +530,7 @@ impl LoopianCmd {
             self.during_play = false;
             "Stopped!".to_string()
         } else {
-            self.sndr.send_msg_to_elapse(ElpsMsg::Ctrl(MsgCtrl::Start));
-            self.during_play = true;
+            self.start_play(1, false);
             "Phrase has started!".to_string()
         }
     }
@@ -623,6 +649,8 @@ impl LoopianCmd {
         } else {
             PhrStart::LoopEnd
         };
+        // 小節の予定は、その小節の頭から
+        let start = self.sched_start.map_or(start, |s| s.start);
         match self.dtstk.resolve_or_buffer_phrase(explicit, dest, tokens) {
             PendingResult::Buffered => Ok("Keep Phrase as being unified phrase!".to_string()),
             PendingResult::Replaced => {
@@ -637,6 +665,14 @@ impl LoopianCmd {
                 let is_phrase_part =
                     |p: &usize| *p < MAX_KBD_PART || (VIOLIN1..=VIOLIN2).contains(p);
                 if parts.iter().any(is_phrase_part) && self.dtstk.overflows_msr(&combined) {
+                    Ok(format!("Set Phrase! {}", OVERFLOW_WARNING))
+                } else {
+                    Ok("Set Phrase!".to_string())
+                }
+            }
+            PendingResult::Resolved(PhraseDest::Msr(part, msr), combined) => {
+                self.put_msr_phrase(part, msr, combined.clone())?;
+                if self.dtstk.overflows_msr(&combined) {
                     Ok(format!("Set Phrase! {}", OVERFLOW_WARNING))
                 } else {
                     Ok("Set Phrase!".to_string())
@@ -672,7 +708,7 @@ impl LoopianCmd {
         }
     }
     /// 解決済みのフレーズテキストを1パート分だけ格納し、elapse へ送信する。
-    fn apply_resolved_phrase(
+    pub(super) fn apply_resolved_phrase(
         &mut self,
         part_num: usize,
         vari: PhraseAs,
@@ -686,7 +722,7 @@ impl LoopianCmd {
             self.sndr
                 .send_phrase_to_elapse(part_num, vari, start, &self.dtstk);
         } else if (DAMPER_PART..=SHIFT_PART).contains(&part_num) {
-            self.sndr.send_pedal_to_elapse(part_num, &self.dtstk);
+            self.sndr.send_pedal_to_elapse(part_num, start, &self.dtstk);
         } else if (VIOLIN1..=VIOLIN2).contains(&part_num) {
             self.sndr
                 .send_phrase_to_elapse(part_num, vari, start, &self.dtstk);
@@ -702,7 +738,11 @@ impl LoopianCmd {
             .dtstk
             .set_raw_composition(part_num, msg_vec)
             .map_err(CmdError::Composition)?;
-        self.sndr.send_composition_to_elapse(part_num, &self.dtstk);
+        self.sndr.send_composition_to_elapse(
+            part_num,
+            self.sched_start.map(|s| s.msr),
+            &self.dtstk,
+        );
         // このパートが現在参照している Variation 番号集合を更新する
         // (参照しなくなった番号の購読からは外れる)。
         self.dtstk
@@ -726,7 +766,13 @@ impl LoopianCmd {
         self.dtstk.del_raw_phrase(part_num);
 
         // Phrase を消去する message を送る
-        self.sndr.clear_phrase_to_elapse(part_num);
+        if let Some(sched) = self.sched_start {
+            // 小節の予定では、その小節の頭で消す
+            self.sndr
+                .send_phrase_to_elapse(part_num, PhraseAs::Normal, sched.start, &self.dtstk);
+        } else {
+            self.sndr.clear_phrase_to_elapse(part_num);
+        }
 
         if let Ok(vari_refs) = self
             .dtstk
@@ -734,7 +780,11 @@ impl LoopianCmd {
         {
             self.dtstk
                 .update_variation_subscription(part_num, &vari_refs);
-            self.sndr.send_composition_to_elapse(part_num, &self.dtstk);
+            self.sndr.send_composition_to_elapse(
+                part_num,
+                self.sched_start.map(|s| s.msr),
+                &self.dtstk,
+            );
         }
         self.dtstk.change_oct(0, true, part_num);
     }

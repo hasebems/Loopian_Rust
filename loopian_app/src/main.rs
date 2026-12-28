@@ -137,6 +137,12 @@ fn gen_elapse_thread() -> (Sender<ElpsMsg>, Receiver<UiMsg>) {
 //      Update & Event
 //*******************************************************************
 fn update(app: &App, model: &mut Model) {
+    //  Read imformation from StackElapse
+    read_from_ui_hndr(model);
+
+    // 小節の予定を送る（window が無い間も、再生が続くように送る）
+    model.itxt.auto_load_command(model.graph.graph_msg());
+
     if app.window_count() == 0 {
         // PC の蓋を閉じたときなど、一時的に window が無いフレームがある。
         // このとき main_window() はパニックするので、何もしない
@@ -148,14 +154,6 @@ fn update(app: &App, model: &mut Model) {
 
     //  Key Input
     read_key_input(model);
-
-    //  Read imformation from StackElapse
-    read_from_ui_hndr(model);
-
-    // Auto Load
-    model
-        .itxt
-        .auto_load_command(&model.guiev, model.graph.graph_msg());
 
     //  Update Model
     model

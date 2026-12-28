@@ -4,7 +4,6 @@
 use crate::cmd::input_txt::InputText;
 use crate::elapse::meter_map::AbsTick;
 use crate::elapse::stack_elapse::ElapseStack;
-use crate::graphic::guiev::GuiEv;
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
@@ -23,11 +22,11 @@ pub struct Sound {
 pub struct Player {
     pub itxt: InputText,
     st: ElapseStack,
-    guiev: GuiEv,
     rx: Receiver<ElpsMsg>,
     uirx: Receiver<UiMsg>,
     now: Instant,
     ms: u64,
+    stalled: bool,
 }
 impl Player {
     /// 画面の更新の間隔（自動の送り出しは、画面の更新ごとに行う）
@@ -39,11 +38,11 @@ impl Player {
         Self {
             itxt: InputText::new(tx),
             st: ElapseStack::without_midi(ui),
-            guiev: GuiEv::new(false),
             rx,
             uirx,
             now: Instant::now(),
             ms: 0,
+            stalled: false,
         }
     }
     /// 入力する（`!` で始まるコマンドも使える）。返事の最後の行を返す
@@ -59,6 +58,24 @@ impl Player {
             self.put(c);
         }
     }
+    /// ファイルを読み込んだことにする（このあと `!t` などが使える）
+    pub fn load(&mut self, content: &str) {
+        self.itxt.set_loaded_text("test".to_string(), content);
+    }
+    /// 送り出し（画面の更新）を止める・再開する
+    pub fn set_stalled(&mut self, stalled: bool) {
+        self.stalled = stalled;
+    }
+    /// 今までに鳴った音を忘れる
+    pub fn clear_log(&mut self) {
+        self.st.midi_log.clear();
+    }
+    /// 鳴った音を忘れて、play か resume で再生し直す
+    pub fn restart(&mut self, cmd: &str) {
+        self.clear_log();
+        self.put(cmd);
+        self.idle(20);
+    }
     fn step(&mut self) {
         self.now += Duration::from_millis(1);
         self.ms += 1;
@@ -66,13 +83,25 @@ impl Player {
             self.st.periodic_at(Ok(m), self.now);
         }
         self.st.periodic_at(Err(TryRecvError::Empty), self.now);
-        if self.ms.is_multiple_of(Self::FRAME_MS) {
+        if self.ms.is_multiple_of(Self::FRAME_MS) && !self.stalled {
             while let Ok(m) = self.uirx.try_recv() {
                 self.itxt.sync_during_play(&m);
-                self.guiev.set_indicator(m, String::new());
             }
-            self.itxt.auto_load_command(&self.guiev, &mut Vec::new());
+            self.itxt.auto_load_command(&mut Vec::new());
         }
+    }
+    /// from から to の前までの小節で出た Damper の数を、小節ごとに返す（4/4 で数える）
+    pub fn dampers(&self, from: i32, to: i32) -> Vec<usize> {
+        let msrs: Vec<i32> = self
+            .st
+            .midi_log
+            .iter()
+            .filter(|(_, sts, d1)| sts & 0xf0 == 0xb0 && *d1 == 0x40)
+            .map(|(t, ..)| (*t - AbsTick::new(0)) / 1920)
+            .collect();
+        (from..to)
+            .map(|m| msrs.iter().filter(|x| **x == m).count())
+            .collect()
     }
     /// (小節, 小節内 tick)。再生していなければ (0, 0)
     pub fn pos(&self) -> (i32, i32) {

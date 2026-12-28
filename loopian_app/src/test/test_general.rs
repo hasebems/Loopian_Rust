@@ -264,14 +264,20 @@ fn measure_phrase_with_plus() {
         cmd.put_and_get_responce("[m,f]").unwrap().0,
         "Set Phrase!".to_string()
     );
+    // 小節の予定に入るだけで、まだ送られない
+    assert!(rxmsg.try_recv().is_err());
 
+    // その小節から始めると、始める前に送られる
+    cmd.put_and_get_responce("set.msr(2)");
+    cmd.put_and_get_responce("resume");
     let mut found = false;
     while let Ok(msg) = rxmsg.try_recv() {
         if let Phr(part, dt) = msg
             && part == RIGHT1 as i16
         {
             found = true;
-            assert_eq!(dt.vari, PhraseAs::Measure(2));
+            assert_eq!(dt.vari, PhraseAs::Normal);
+            assert_eq!(dt.start, PhrStart::Past { tick: 0, msr: 0 });
             assert_eq!(dt.evts.len(), 4);
         }
     }
@@ -709,15 +715,12 @@ fn phrase_nobar() {
     assert_eq!(input_phrase("@1=[A3:d,r/m,f,s].nobar()").0, AUFTAKT_ERR);
     // A1 は弱起ではないので使える
     assert_eq!(input_phrase("[A1:d,r,m,f,s].nobar()").0, "Set Phrase!");
-    // variation・@msr(M)= は自分に戻らず、小節頭で始まるので、nobar() は選べない
-    assert_eq!(
-        input_phrase("@msr(2)=[d,r,m,f/s]"),
-        ("Set Phrase!".to_string(), Some((3840, false, false, 480)))
-    );
+    // @msr(M)= は、小節の予定に入るだけで送られない。nobar() も使える
     assert_eq!(
         input_phrase("@msr(2)=[d,r,m,f/s].nobar()"),
-        ("nobar() can't be used for variation!".to_string(), None)
+        ("Set Phrase!".to_string(), None)
     );
+    // variation は自分に戻らず、小節頭で始まるので、nobar() は選べない
     assert_eq!(
         input_phrase("@1=[d,r,m,f/s].nobar()").0,
         "nobar() can't be used for variation!"

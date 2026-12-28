@@ -52,7 +52,7 @@ pub fn complement_phrase(input_text: Vec<String>, cluster_word: &str) -> Box<Phr
     pc
 }
 //*******************************************************************
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct PhraseComplemented {
     pub note_str: String,                 // []内
     pub exp_str: String,                  // []の後ろ

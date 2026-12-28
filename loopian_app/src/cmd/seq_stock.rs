@@ -21,7 +21,7 @@ pub enum PhraseCmdError {
     InvalidAuftakt,
     /// 弱起 `An:` と nobar() を一緒に使った（nobar() は小節線で区切らないので、弱起の小節が決まらない）
     AuftaktWithNobar,
-    /// variation・`@msr(M)=` に nobar() を付けた（これらは小節頭で始まるので、nobar() は選べない）
+    /// variation に nobar() を付けた（小節頭で始まるので、nobar() は選べない）
     NobarForVariation,
     /// 保留中の []+ バッファと異なる、明示的な宛先(Part./@n=/@msr()=)を
     /// 伴う「閉じ」入力が来た場合のエラー。保留中バッファは破棄しない。
@@ -35,16 +35,18 @@ pub enum PhraseCmdError {
 /// []+ の入力がどこへ格納されるべきかを表す、格納先非依存の宛先。
 #[derive(Debug, Clone)]
 pub enum PhraseDest {
-    /// 通常の Part 別フレーズ(素の `[...]` / `Part.[...]` / `@msr(M)=[...]`)。
+    /// 通常の Part 別フレーズ(素の `[...]` / `Part.[...]`)。
     /// 複数パート一括指定(`L`, `ALL` 等)のために Vec で保持する。
     Part(Vec<usize>, PhraseAs),
     /// `@n=[...]` で設定される、part 非依存の共有 Variation フレーズ。
     CommonVariation(usize),
+    /// `@msr(M)=[...]` で設定される、小節の予定のフレーズ(パート, 小節)。
+    Msr(usize, i32),
 }
 
 /// 保留中(未確定)のフレーズ入力。
 #[derive(Debug, Clone)]
-struct PendingPhrase {
+pub struct PendingPhrase {
     dest: PhraseDest,
     raw: String,
 }
@@ -153,11 +155,84 @@ fn combine_additional(raw: &str, input_vec: Vec<String>) -> Vec<String> {
     new_vec
 }
 
+/// []+ の保留/継続/差し替え/エラーを判定し、確定した入力のみを返す。
+/// バッファリングの詳細(文字列連結・rpt展開)は宛先(`PhraseDest`)に
+/// 一切依存しない。宛先ごとの格納処理(part 別 pdt への反映、共有
+/// Variation ストアへの格納)は呼び出し元が `PendingResult::Resolved`
+/// を受け取ってから行う。
+///
+/// `explicit` は、今回の入力が `Part.[...]` / `@n=[...]` / `@msr(M)=[...]`
+/// のように明示的な宛先指定を伴うかどうかを表す。素の `[...]` は
+/// `explicit = false` とする。
+pub fn resolve_or_buffer(
+    pending_buf: &mut Option<PendingPhrase>,
+    explicit: bool,
+    dest: PhraseDest,
+    tokens: Vec<String>,
+) -> PendingResult {
+    let opening = is_opening_pattern(&tokens);
+
+    if let Some(pending) = pending_buf.take() {
+        if !explicit {
+            // 素の [...] は、宛先指定の有無に関わらず既存の pending を継続する。
+            // これにより [aaa]+ → [bbb]+ → [ccc] のような多段連結も、
+            // 最初に確定した宛先のまま正しく動作する。
+            let mut raw = pending.raw;
+            if opening {
+                try_extend_additional(&mut raw, &tokens);
+                *pending_buf = Some(PendingPhrase {
+                    dest: pending.dest,
+                    raw,
+                });
+                PendingResult::Buffered
+            } else {
+                let combined = combine_additional(&raw, tokens);
+                PendingResult::Resolved(pending.dest, combined)
+            }
+        } else if opening {
+            // 明示的な宛先を伴う新規オープン: 前の未完成バッファは破棄して差し替える。
+            let mut raw = String::new();
+            try_extend_additional(&mut raw, &tokens);
+            *pending_buf = Some(PendingPhrase { dest, raw });
+            PendingResult::Replaced
+        } else {
+            // 明示的な宛先を伴う「閉じ」入力が、別の保留中バッファと衝突。
+            // 保留中バッファは変更せずエラーを返す。
+            *pending_buf = Some(pending);
+            PendingResult::Mismatch
+        }
+    } else if opening {
+        let mut raw = String::new();
+        try_extend_additional(&mut raw, &tokens);
+        *pending_buf = Some(PendingPhrase { dest, raw });
+        PendingResult::Buffered
+    } else {
+        // 保留なし、かつ []+ を伴わない通常入力: そのまま確定。
+        PendingResult::Resolved(dest, tokens)
+    }
+}
+
 /// データを読む拍子（1 小節と 1 拍の tick 数）。入力したときの拍子で、あとで拍子を変えても変えない
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InputMeter {
     pub tick_for_onemsr: i32,
     pub tick_for_beat: i32,
+}
+impl InputMeter {
+    pub fn new(numerator: i16, denominator: i16) -> Self {
+        Self {
+            tick_for_onemsr: DEFAULT_TICK_FOR_ONE_MEASURE * (numerator as i32)
+                / (denominator as i32),
+            tick_for_beat: DEFAULT_TICK_FOR_QUARTER * 4 / (denominator as i32),
+        }
+    }
+    /// [分子, 分母]
+    pub fn to_meter(self) -> [i16; 2] {
+        [
+            (self.tick_for_onemsr / self.tick_for_beat) as i16,
+            (DEFAULT_TICK_FOR_ONE_MEASURE / self.tick_for_beat) as i16,
+        ]
+    }
 }
 impl Default for InputMeter {
     fn default() -> Self {
@@ -170,14 +245,14 @@ impl Default for InputMeter {
 
 // SeqDataStock の責務
 //  入力された Phrase/Composition Data の変換と保持
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct SeqDataStock {
     pdt: Vec<Vec<PhraseDataStock>>,
     cdt: [CompositionDataStock; MAX_INST_PART],
     pdldt: [PedalDataStock; MAX_PEDAL_PART],
-    input_mode: InputMode,
-    cluster_memory: String,
-    pending: Option<PendingPhrase>,
+    pub input_mode: InputMode,
+    pub cluster_memory: String,
+    pub pending: Option<PendingPhrase>,
     /// `@n=[...]` の生テキストと、入力したときの拍子
     common_vari: Vec<(Vec<String>, InputMeter)>,
     /// 各 Variation 番号(index)を、現在 Composition で参照している
@@ -185,7 +260,7 @@ pub struct SeqDataStock {
     /// `@n=[...]` が変更された時にそのパートへ再送するために使う。
     common_vari_subscribers: Vec<Vec<usize>>,
     /// これから入力するものを読む拍子（`set.meter` で変わる）
-    meter: InputMeter,
+    pub meter: InputMeter,
     bpm: i16,
 }
 impl SeqDataStock {
@@ -225,6 +300,13 @@ impl SeqDataStock {
             None
         }
     }
+    /// 送り直しの対象でないもの（`//`）も含めて、そのパートのフレーズ（0: Normal, 1..: variation）
+    pub fn get_phrase(&self, part: usize, vari: usize) -> &PhraseDataStock {
+        &self.pdt[ptnum(part)][vari]
+    }
+    pub fn get_bpm(&self) -> i16 {
+        self.bpm
+    }
     pub fn get_cdstk(&self, part: usize) -> &CompositionDataStock {
         let ptnum = ptnum(part);
         &self.cdt[ptnum]
@@ -235,61 +317,14 @@ impl SeqDataStock {
     pub fn set_cluster_memory(&mut self, word: String) {
         self.cluster_memory = word;
     }
-    /// []+ の保留/継続/差し替え/エラーを判定し、確定した入力のみを返す。
-    /// バッファリングの詳細(文字列連結・rpt展開)は宛先(`PhraseDest`)に
-    /// 一切依存しない。宛先ごとの格納処理(part 別 pdt への反映、共有
-    /// Variation ストアへの格納)は呼び出し元が `PendingResult::Resolved`
-    /// を受け取ってから行う。
-    ///
-    /// `explicit` は、今回の入力が `Part.[...]` / `@n=[...]` / `@msr(M)=[...]`
-    /// のように明示的な宛先指定を伴うかどうかを表す。素の `[...]` は
-    /// `explicit = false` とする。
+    /// 保留の置き場所を入力のものにした resolve_or_buffer()
     pub fn resolve_or_buffer_phrase(
         &mut self,
         explicit: bool,
         dest: PhraseDest,
         tokens: Vec<String>,
     ) -> PendingResult {
-        let opening = is_opening_pattern(&tokens);
-
-        if let Some(pending) = self.pending.take() {
-            if !explicit {
-                // 素の [...] は、宛先指定の有無に関わらず既存の pending を継続する。
-                // これにより [aaa]+ → [bbb]+ → [ccc] のような多段連結も、
-                // 最初に確定した宛先のまま正しく動作する。
-                let mut raw = pending.raw;
-                if opening {
-                    try_extend_additional(&mut raw, &tokens);
-                    self.pending = Some(PendingPhrase {
-                        dest: pending.dest,
-                        raw,
-                    });
-                    PendingResult::Buffered
-                } else {
-                    let combined = combine_additional(&raw, tokens);
-                    PendingResult::Resolved(pending.dest, combined)
-                }
-            } else if opening {
-                // 明示的な宛先を伴う新規オープン: 前の未完成バッファは破棄して差し替える。
-                let mut raw = String::new();
-                try_extend_additional(&mut raw, &tokens);
-                self.pending = Some(PendingPhrase { dest, raw });
-                PendingResult::Replaced
-            } else {
-                // 明示的な宛先を伴う「閉じ」入力が、別の保留中バッファと衝突。
-                // 保留中バッファは変更せずエラーを返す。
-                self.pending = Some(pending);
-                PendingResult::Mismatch
-            }
-        } else if opening {
-            let mut raw = String::new();
-            try_extend_additional(&mut raw, &tokens);
-            self.pending = Some(PendingPhrase { dest, raw });
-            PendingResult::Buffered
-        } else {
-            // 保留なし、かつ []+ を伴わない通常入力: そのまま確定。
-            PendingResult::Resolved(dest, tokens)
-        }
+        resolve_or_buffer(&mut self.pending, explicit, dest, tokens)
     }
     /// この入力に追いかけ再生の `>` を付けられるか。付けられるのは、鍵盤・Violin の Normal だけ
     /// （`explicit`・`dest` は resolve_or_buffer_phrase と同じ。保留を閉じる入力なら、保留中の宛先で決まる）
@@ -346,7 +381,7 @@ impl SeqDataStock {
         }
         Err(PhraseCmdError::InvalidPart)
     }
-    /// variation・`@msr(M)=` の入力に nobar() が付いていないかを確かめる（入力を格納する前に使う）
+    /// variation の入力に nobar() が付いていないかを確かめる（入力を格納する前に使う）
     /// nobar() は、そのフレーズがどこから始まれるかを決めるもので、小節頭で始まる variation には選べない
     pub fn check_vari_nobar(&self, input_text: &[String]) -> Result<(), PhraseCmdError> {
         let cmpl = complement_phrase(input_text.to_vec(), &self.cluster_memory);
@@ -499,11 +534,7 @@ impl SeqDataStock {
     pub fn change_beat(&mut self, numerator: i16, denomirator: i16) {
         #[cfg(feature = "verbose")]
         println!("beat: {numerator}/{denomirator}");
-        self.meter = InputMeter {
-            tick_for_onemsr: DEFAULT_TICK_FOR_ONE_MEASURE * (numerator as i32)
-                / (denomirator as i32),
-            tick_for_beat: DEFAULT_TICK_FOR_QUARTER * 4 / (denomirator as i32),
-        };
+        self.meter = InputMeter::new(numerator, denomirator);
     }
     pub fn change_bpm(&mut self, bpm: i16) {
         self.bpm = bpm;
@@ -593,7 +624,7 @@ pub trait DataStock {
 //*******************************************************************
 //          Phrase Data Stock Struct
 //*******************************************************************
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct PhraseDataStock {
     base_note: i32,
     raw: Vec<String>,
@@ -772,7 +803,7 @@ impl DataStock for PhraseDataStock {
 //*******************************************************************
 //          Composition Data Stock Struct
 //*******************************************************************
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct CompositionDataStock {
     raw: Vec<String>,
     cmpl_cd: Vec<String>,
@@ -860,7 +891,7 @@ impl DataStock for CompositionDataStock {
 //*******************************************************************
 //          Pedal Data Stock Struct
 //*******************************************************************
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct PedalDataStock {
     pub raw: Vec<String>,
     meter: InputMeter, // whole_tick を数えた拍子（入力したときの拍子）

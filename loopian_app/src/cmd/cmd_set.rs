@@ -4,6 +4,7 @@
 //  https://opensource.org/licenses/mit-license.php
 //
 use super::cmdparse::*;
+use super::msr_schedule::SchedStart;
 use crate::common::lpnlib::*;
 use crate::common::txt_common::*;
 
@@ -105,6 +106,38 @@ impl SetCommand {
     }
 }
 
+/// `set.key` の値を (key: 0-11, オクターブ: 書かれていなければ 0) に変換する
+pub fn parse_key(key_text: &str) -> Option<(i32, i32)> {
+    let mut key: i32 = match key_text.chars().next()? {
+        'C' => 0,
+        'D' => 2,
+        'E' => 4,
+        'F' => 5,
+        'G' => 7,
+        'A' => 9,
+        'B' => 11,
+        _ => return None,
+    };
+    let mut num_txt = &key_text[1..];
+    if let Some(rest) = num_txt.strip_prefix('#') {
+        key += 1;
+        num_txt = rest;
+    } else if let Some(rest) = num_txt.strip_prefix('b') {
+        key -= 1;
+        num_txt = rest;
+    }
+    Some((key.rem_euclid(12), num_txt.parse::<i32>().unwrap_or(0)))
+}
+/// `set.input` の値
+pub fn parse_input_mode(imd: &str) -> Option<InputMode> {
+    match imd {
+        "fixed" => Some(InputMode::Fixed),
+        "closer" => Some(InputMode::Closer),
+        "upcloser" => Some(InputMode::Upcloser),
+        _ => None,
+    }
+}
+
 impl LoopianCmd {
     pub(crate) fn parse_set_command_result(
         &mut self,
@@ -143,7 +176,7 @@ impl LoopianCmd {
                 Ok("Meter has changed!".to_string())
             }
             SetCommand::Msr(msr) => {
-                self.set_measure(msr - 1); // 1小節前にセット
+                self.set_measure(msr);
                 Ok("Measure has changed!".to_string())
             }
             SetCommand::Input(prm) => {
@@ -196,67 +229,21 @@ impl LoopianCmd {
     }
     //*************************************************************************
     pub fn change_key(&mut self, key_text: &str) -> bool {
-        let mut key = END_OF_DATA;
-        match key_text.chars().nth(0) {
-            Some('C') => key = 0,
-            Some('D') => key = 2,
-            Some('E') => key = 4,
-            Some('F') => key = 5,
-            Some('G') => key = 7,
-            Some('A') => key = 9,
-            Some('B') => key = 11,
-            Some(_) => (),
-            None => (),
-        }
-        if key != END_OF_DATA {
-            let mut oct = 0;
-            let mut num_txt = "".to_string();
-            if key_text.len() >= 2
-                && let Some(ltr2) = key_text.chars().nth(1)
-            {
-                num_txt = match ltr2 {
-                    '#' => {
-                        key += 1;
-                        if key_text.len() >= 3 {
-                            key_text[2..].to_string()
-                        } else {
-                            String::new()
-                        }
-                    }
-                    'b' => {
-                        key -= 1;
-                        if key_text.len() >= 3 {
-                            key_text[2..].to_string()
-                        } else {
-                            String::new()
-                        }
-                    }
-                    _ => key_text[1..].to_string(),
-                };
-            }
-            if let Ok(oct_num) = num_txt.parse::<i32>() {
-                oct = oct_num;
-            }
-            if key < 0 {
-                key += 12;
-            } else if key >= 12 {
-                key -= 12;
-            }
-            #[cfg(feature = "verbose")]
-            println!("CHANGE KEY: {key}, {oct}");
-            // phrase 再生成(新oct込み)
-            if oct != 0 && self.dtstk.change_oct(oct, false, self.get_input_part()) {
-                self.sndr
-                    .send_all_vari_and_phrase(self.get_input_part(), &self.dtstk);
-            }
-            // elapse に key を送る
+        let Some((key, oct)) = parse_key(key_text) else {
+            return false;
+        };
+        #[cfg(feature = "verbose")]
+        println!("CHANGE KEY: {key}, {oct}");
+        // phrase 再生成(新oct込み)
+        if oct != 0 && self.dtstk.change_oct(oct, false, self.get_input_part()) {
             self.sndr
-                .send_msg_to_elapse(ElpsMsg::Set(MsgSet::Key(key as i16)));
-            self.indicator_key_stock(key_text.to_string());
-            true
-        } else {
-            false
+                .send_all_vari_and_phrase(self.get_input_part(), &self.dtstk);
         }
+        // elapse に key を送る
+        self.sndr
+            .send_msg_to_elapse(ElpsMsg::Set(MsgSet::Key(key as i16)));
+        self.indicator_key_stock(key_text.to_string());
+        true
     }
     pub fn change_oct(&mut self, oct_txt: &str, part_num: usize) -> bool {
         if let Ok(oct_num) = oct_txt.parse::<i32>() {
@@ -280,18 +267,19 @@ impl LoopianCmd {
     /// これから入力するものは、新しい拍子で読む
     pub fn change_meter(&mut self, numerator: i16, denominator: i16) {
         self.dtstk.change_beat(numerator, denominator);
-        self.sndr
-            .send_msg_to_elapse(ElpsMsg::SetMeter([numerator, denominator]));
+        let meter = [numerator, denominator];
+        self.sndr.send_msg_to_elapse(match self.sched_start {
+            // 小節の予定では、その小節の頭から
+            Some(SchedStart {
+                start: PhrStart::Msr(msr),
+                ..
+            }) => ElpsMsg::SetMeterAt(msr, meter),
+            _ => ElpsMsg::SetMeter(meter),
+        });
     }
     fn change_input_mode(&mut self, imd: &str) -> bool {
-        if imd == "fixed" {
-            self.dtstk.change_input_mode(InputMode::Fixed);
-            true
-        } else if imd == "closer" {
-            self.dtstk.change_input_mode(InputMode::Closer);
-            true
-        } else if imd == "upcloser" {
-            self.dtstk.change_input_mode(InputMode::Upcloser);
+        if let Some(mode) = parse_input_mode(imd) {
+            self.dtstk.change_input_mode(mode);
             true
         } else {
             false

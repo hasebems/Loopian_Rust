@@ -24,63 +24,56 @@ impl CnvFile {
             part_lines,
         }
     }
-    pub fn input_file(&mut self, fp_string: String) {
-        let fp = self.path_str(&fp_string);
-        match fs::read_to_string(fp) {
-            Ok(content) => {
-                let mut inside_blk = false;
-                let mut ptnum: Option<usize> = None;
-                let mut msrnum: Option<usize> = None;
-                for line in content.lines() {
-                    if line.len() > 1 {
-                        let top_char = line[0..2].to_string();
-                        if top_char == "//" || top_char == "20" || top_char == "!l" {
-                            // コメントでないか、過去の 2023.. が書かれてないか、loadではないか
-                        } else if line.len() >= 4 && &line[0..4] == "!rd(" {
-                            // 読み飛ばす
-                            inside_blk = false;
-                            msrnum = None;
-                            ptnum = None;
-                        } else if line.len() >= 5 && &line[0..5] == "!blk(" {
-                            // 読み飛ばす
-                            inside_blk = true;
-                            msrnum = None;
-                            ptnum = None;
-                        } else if line.len() >= 5 && &line[0..5] == "!msr(" {
-                            msrnum = extract_number_from_parentheses(line);
-                            ptnum = None;
-                            inside_blk = false;
-                        } else if !line.is_empty() && !inside_blk {
-                            if line == "L1" {
-                                ptnum = Some(0);
-                            } else if line == "L2" {
-                                ptnum = Some(1);
-                            } else if line == "R1" {
-                                ptnum = Some(2);
-                            } else if line == "R2" {
-                                ptnum = Some(3);
-                            } else if let Some(p) = ptnum {
-                                self.part_lines[p].push(line.to_string());
-                            } else if let Some(msr) = msrnum {
-                                let ln = format!("@msr({})={}", msr, line);
-                                self.raw_lines.push(ln.clone());
-                            } else {
-                                self.raw_lines.push(line.to_string());
-                            }
-                        }
-                    } else if line.len() <= 1 && inside_blk {
-                        // 空行
-                        inside_blk = false;
-                        msrnum = None;
-                        ptnum = None; // パート番号をリセット
+    fn input_text(&mut self, content: &str) {
+        let mut inside_blk = false;
+        let mut ptnum: Option<usize> = None;
+        let mut msrnum: Option<usize> = None;
+        for line in content.lines() {
+            if line.len() > 1 {
+                let top_char = line[0..2].to_string();
+                if top_char == "//" || top_char == "20" || top_char == "!l" {
+                    // コメントでないか、過去の 2023.. が書かれてないか、loadではないか
+                } else if line.len() >= 4 && &line[0..4] == "!rd(" {
+                    // 読み飛ばす
+                    inside_blk = false;
+                    msrnum = None;
+                    ptnum = None;
+                } else if line.len() >= 5 && &line[0..5] == "!blk(" {
+                    // 読み飛ばす
+                    inside_blk = true;
+                    msrnum = None;
+                    ptnum = None;
+                } else if line.len() >= 5 && &line[0..5] == "!msr(" {
+                    msrnum = extract_number_from_parentheses(line);
+                    ptnum = None;
+                    inside_blk = false;
+                } else if !line.is_empty() && !inside_blk {
+                    if line == "L1" {
+                        ptnum = Some(0);
+                    } else if line == "L2" {
+                        ptnum = Some(1);
+                    } else if line == "R1" {
+                        ptnum = Some(2);
+                    } else if line == "R2" {
+                        ptnum = Some(3);
+                    } else if let Some(p) = ptnum {
+                        self.part_lines[p].push(line.to_string());
+                    } else if let Some(msr) = msrnum {
+                        let ln = format!("@msr({})={}", msr, line);
+                        self.raw_lines.push(ln.clone());
+                    } else {
+                        self.raw_lines.push(line.to_string());
                     }
                 }
+            } else if line.len() <= 1 && inside_blk {
+                // 空行
+                inside_blk = false;
+                msrnum = None;
+                ptnum = None; // パート番号をリセット
             }
-            Err(_err) => println!("Can't open a file"),
-        };
+        }
     }
-    pub fn output_file(&mut self, fp_string: String) {
-        let fp = self.path_str(&fp_string);
+    fn output_text(&mut self) -> String {
         let mut output = String::from("");
         let mut msr_line: Vec<(usize, String)> = Vec::new();
         for line in &self.raw_lines {
@@ -129,10 +122,7 @@ impl CnvFile {
                 break;
             }
         }
-        match fs::write(fp, output) {
-            Ok(_) => println!("Success"),
-            Err(_err) => println!("Can't write a file"),
-        };
+        output
     }
     fn put_part_line(
         &mut self,
@@ -166,10 +156,23 @@ impl CnvFile {
 
 impl LpnFile for CnvFile {}
 
-pub fn convert_to_timeline(fname: String, path: Option<&str>) {
+/// ファイルの内容を変換する
+pub fn convert_text(content: &str) -> String {
     let mut cnv = CnvFile::new();
+    cnv.input_text(content);
+    cnv.output_text()
+}
+pub fn convert_to_timeline(fname: String, path: Option<&str>) {
+    let cnv = CnvFile::new();
     let file_path = cnv.gen_lpn_file_name(fname, path);
-    cnv.input_file(file_path.clone());
+    let Ok(content) = fs::read_to_string(cnv.path_str(&file_path)) else {
+        println!("Can't open a file");
+        return;
+    };
     let idx = file_path.len() - 4;
-    cnv.output_file(file_path[..idx].to_string() + "_tl.lpn");
+    let out_path = file_path[..idx].to_string() + "_tl.lpn";
+    match fs::write(cnv.path_str(&out_path), convert_text(&content)) {
+        Ok(_) => println!("Success"),
+        Err(_err) => println!("Can't write a file"),
+    };
 }

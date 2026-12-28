@@ -2,6 +2,7 @@ pub mod cmd_set;
 pub mod cmdparse;
 pub mod direct_play;
 pub mod input_txt;
+pub mod msr_schedule;
 pub mod send_msg;
 pub mod seq_stock;
 pub mod txt2seq_ana;

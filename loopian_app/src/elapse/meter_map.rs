@@ -76,6 +76,7 @@ impl MeterMap {
     }
     /// 再生中の拍子変更。now より後の最初の小節頭から meter にする。
     /// それより後に入っていた予約は取り消す
+    #[cfg(test)]
     pub fn reserve(&mut self, now: AbsTick, meter: Meter) {
         let msr = self.to_msr_tick(self.next_msr_top(now)).0;
         self.reserve_at_msr(msr, meter);

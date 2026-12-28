@@ -9,13 +9,13 @@ use std::sync::mpsc;
 
 use super::cmdparse::*;
 use super::direct_play::DirectPlay;
+use super::msr_schedule::SchedReply;
 use crate::common::lpnlib::*;
 use crate::common::txt_common::*;
 use crate::file::cnv_file;
 use crate::file::history::*;
 use crate::file::load_session::*;
 use crate::graphic::generative_view::GraphicMsg;
-use crate::graphic::guiev::GuiEv;
 // return msg from command receiving job
 pub struct CmndRtn(pub String, pub GraphicMsg);
 
@@ -49,7 +49,6 @@ pub struct InputText {
 }
 impl InputText {
     //const CURSOR_MAX_VISIBLE_LOCATE: usize = 65;
-    const COMMAND_INPUT_REST_TICK: i32 = 240;
 
     pub fn new(msg_hndr: mpsc::Sender<ElpsMsg>) -> Self {
         Self {
@@ -87,6 +86,7 @@ impl InputText {
         if let UiMsg::TickUi(playing, ..) = msg {
             self.cmd.set_during_play(*playing);
         }
+        self.cmd.update_play_pos(msg);
     }
     pub fn put_and_get_responce(&mut self, input_text: &str) -> Option<CmndRtn> {
         self.cmd.put_and_get_responce(input_text)
@@ -544,14 +544,22 @@ impl InputText {
     }
     fn apply_file_action(&mut self, action: FileAction, graphmsg: &mut Vec<GraphicMsg>) {
         match action {
-            FileAction::Dispatch { dispatch, playable } => {
-                self.send_loaddata_to_elapse(
-                    graphmsg,
-                    dispatch.cmd_type,
-                    playable,
-                    dispatch.loaded,
-                    dispatch.next_msr,
-                );
+            FileAction::AddHistory(lines) => {
+                for line in lines {
+                    self.set_history(" >History: ".to_string(), line, None);
+                }
+            }
+            FileAction::LoadTune { head, blocks } => {
+                let transferred = !head.is_empty();
+                self.cmd.begin_loading();
+                for line in head {
+                    self.one_command(line, graphmsg, false);
+                }
+                self.cmd.finish_loading(blocks);
+                if transferred {
+                    self.set_answer_line(Self::transferred_text(1));
+                }
+                self.show_schedule_replies(graphmsg);
             }
             FileAction::RunRawCommands(cmds) => {
                 cmds.iter().for_each(|txt| {
@@ -569,62 +577,38 @@ impl InputText {
             }
         }
     }
-    /// Auto Load  called from main::update()
-    pub fn auto_load_command(&mut self, guiev: &GuiEv, graphmsg: &mut Vec<GraphicMsg>) {
-        let crnt = guiev.get_msr_tick();
-        if let Some(dispatch) = self
-            .load_session
-            .poll_auto_load(crnt, Self::COMMAND_INPUT_REST_TICK)
-        {
-            self.send_loaddata_to_elapse(
-                graphmsg,
-                dispatch.cmd_type,
-                true,
-                dispatch.loaded,
-                dispatch.next_msr,
-            );
-        }
+    /// 小節の予定を、再生に合わせて送る。画面の更新のたびに呼ぶ
+    pub fn auto_load_command(&mut self, graphmsg: &mut Vec<GraphicMsg>) {
+        self.cmd.poll_schedule();
+        self.show_schedule_replies(graphmsg);
     }
-    fn is_fitting_command(ttype: SessionCmdType, onecmd: &str) -> bool {
-        let cnd = onecmd.chars().any(|c| c == '[')
-            || onecmd.chars().any(|c| c == ']')
-            || onecmd.contains("L1")
-            || onecmd.contains("L2")
-            || onecmd.contains("R1")
-            || onecmd.contains("R2");
-        match ttype {
-            SessionCmdType::Phrase => cnd,
-            SessionCmdType::Realtime => !cnd,
-            _ => true,
-        }
+    /// ファイルを読む代わりに、内容を渡す（このあと `!t` などが使える）
+    pub fn set_loaded_text(&mut self, file_name: String, content: &str) {
+        self.load_session.set_text(file_name, content);
     }
-    /// ロードされたファイルの内容を Elapse Engine に送る
-    fn send_loaddata_to_elapse(
-        &mut self,
-        graphmsg: &mut Vec<GraphicMsg>,
-        txt_type: SessionCmdType,
-        playable: bool,
-        loaded: Vec<String>,
-        next_msr: Option<i32>,
-    ) {
-        let mut answer: bool = false;
-        for onecmd in loaded.iter() {
-            if Self::is_fitting_command(txt_type, onecmd) {
-                if playable {
-                    self.one_command(onecmd.clone(), graphmsg, false);
-                    answer = true;
-                } else {
-                    self.set_history(" >History: ".to_string(), onecmd.clone(), None);
+    /// 小節の予定から送ったものを、履歴と画面に出す
+    fn show_schedule_replies(&mut self, graphmsg: &mut Vec<GraphicMsg>) {
+        for reply in self.cmd.take_replies() {
+            match reply {
+                // 直接演奏モードの出入りは、InputText が受ける
+                SchedReply::Line(text, _) if Self::is_direct_command(&text) => {
+                    self.one_command(text, graphmsg, false)
                 }
+                SchedReply::Line(text, graphic) => {
+                    self.set_history("".to_string(), text, None);
+                    graphmsg.push(graphic);
+                }
+                SchedReply::Graphic(graphic) => graphmsg.push(graphic),
+                SchedReply::Transferred(msr) => self.set_answer_line(Self::transferred_text(msr)),
+                SchedReply::Error(text) => self.set_answer_line(text),
             }
         }
-        if answer && next_msr.is_some() {
-            self.scroll_lines.push((
-                TextAttribute::Answer,
-                "".to_string(),
-                format!("Transferred to play measure {}", next_msr.unwrap_or(0)),
-            ));
-        }
+    }
+    fn is_direct_command(text: &str) -> bool {
+        ["dp", "directplay", "dp.off", "directplay.off"].contains(&text)
+    }
+    fn transferred_text(msr: i32) -> String {
+        format!("Transferred to play measure {}", msr)
     }
     //*******************************************************************
     //          General Task
@@ -660,6 +644,7 @@ impl InputText {
             GraphicMsg::NoMsg
         };
         graphmsg.push(msg);
+        self.show_schedule_replies(graphmsg);
     }
     /// 入力したコマンドを履歴に追加
     fn set_history(&mut self, prefix: String, itxt: String, answer: Option<&String>) {

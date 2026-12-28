@@ -45,6 +45,35 @@ impl PhrStock {
     fn period(&self) -> i32 {
         self.phr.whole_tick as i32 - self.lead
     }
+    /// 空のフレーズ（小節の予定の `[]`）。鳴っているフレーズを終わらせるのを、少し前に決める
+    fn empty_at_msr(phr: PhrData) -> Self {
+        Self {
+            phr,
+            lead: LOOP_MARGIN,
+        }
+    }
+    fn is_empty(&self) -> bool {
+        self.phr.whole_tick == 0
+    }
+    /// 始まってから elapsed tick 経った時点の、ループの頭からの tick。もう鳴り終わっていれば None
+    /// 次の周の始まりは、フレーズを読んだ拍子で数える
+    fn tick_in_loop(&self, elapsed: i32) -> Option<i32> {
+        let period = self.period();
+        if period <= 0 {
+            return None;
+        }
+        let msr = (self.phr.msr_tick as i32).max(1);
+        let step = if self.phr.nobar {
+            period
+        } else {
+            (period + msr - 1) / msr * msr
+        };
+        if self.phr.do_loop {
+            Some(elapsed % step)
+        } else {
+            (elapsed < period).then_some(elapsed)
+        }
+    }
     /// 前にのりしろを足す。後ろには足さない（古い instance は本体の終わりで終わる）
     /// 弱起は、cmd が弱起の拍の前に入れた休符を読み飛ばし、弱起の開始の LOOP_MARGIN 前をデータの頭にする。
     /// 弱起の小節の長さは、cmd がフレーズを読んだ拍子（msg.msr_tick）で数える
@@ -168,6 +197,7 @@ pub struct PhrLoopManager {
     begin_phr_ev: bool,
     reserved_start: Option<(AbsTick, PhraseAs)>, // 小節指定・Variation の開始の予約（本体の開始, 使う Phrase）
     new_phrase: bool,                            // 新しい Phrase に、次のループから切り替える
+    msr_start: Option<(AbsTick, PhrStock)>,      // 小節の予定から送られた Normal と、その本体の開始
     del_at: Option<AbsTick>,                     // この時点で両方の instance を削除する
     turnnote: i16,
     keynote_stock: Option<u8>, // 0-11
@@ -188,6 +218,7 @@ impl PhrLoopManager {
             begin_phr_ev: false,
             reserved_start: None,
             new_phrase: false,
+            msr_start: None,
             del_at: None,
             turnnote: DEFAULT_TURNNOTE,
             keynote_stock: None, // 0-11
@@ -226,7 +257,7 @@ impl PhrLoopManager {
             self.begin_phr_ev = false;
             if !reserved_next {
                 self.phr_idx = 0;
-                self.gen_instance(body_next, estk, pbp);
+                self.start_from_stock(body_next, estk, pbp);
             }
         }
 
@@ -239,6 +270,13 @@ impl PhrLoopManager {
     /// 判断の時点に達したものを処理する
     pub fn decide(&mut self, crnt_: &CrntTick, estk: &mut ElapseStack, pbp: PartBasicPrm) {
         for _ in 0..Self::MAX_GEN_AT_ONCE {
+            // 小節の予定から送られた Normal
+            if let Some((body, stock)) = &self.msr_start
+                && *body + (-stock.lead) <= crnt_.tick
+            {
+                self.begin_msr_start(None, estk, pbp);
+                continue;
+            }
             // 小節指定・Variation の開始
             if let Some((body, vari)) = self.reserved_start.clone()
                 && self.reserved_decision(body, &vari) <= crnt_.tick
@@ -256,6 +294,18 @@ impl PhrLoopManager {
             {
                 let Some(w) = self.crnt_phr() else { break };
                 let (body, do_loop) = (self.next_body(w), w.do_loop);
+                if let Some(msr_body) = self.msr_start.as_ref().map(|(b, _)| *b)
+                    && msr_body <= body
+                {
+                    if self.phr_idx != 0 && msr_body < body {
+                        // 小節の予定の時点をまたいで Variation が鳴る。中身だけを入れ替えて、決め直す
+                        self.begin_msr_start(None, estk, pbp);
+                    } else if let Some(w) = self.last_gen_mut() {
+                        // 次は、小節の予定のフレーズから始まる
+                        w.decided = true;
+                    }
+                    continue;
+                }
                 if let Some(w) = self.last_gen_mut() {
                     w.decided = true;
                 }
@@ -283,10 +333,11 @@ impl PhrLoopManager {
             .reserved_start
             .as_ref()
             .map(|(body, vari)| self.reserved_decision(*body, vari));
-        match (rsv, self.loop_decision()) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
+        let msr = self
+            .msr_start
+            .as_ref()
+            .map(|(body, stock)| *body + (-stock.lead));
+        [rsv, msr, self.loop_decision()].into_iter().flatten().min()
     }
     pub fn start(&mut self) {
         self.phr_idx = 0; // 0: Normal
@@ -294,6 +345,7 @@ impl PhrLoopManager {
         self.del_b();
         self.reserved_start = None;
         self.new_phrase = false;
+        self.msr_start = None;
         self.del_at = None;
         if self.phr_stock[0].phr.whole_tick != 0 {
             self.begin_phr_ev = true;
@@ -303,10 +355,14 @@ impl PhrLoopManager {
         self.phr_idx = 0; // 0: Normal
         self.new_phrase = false;
         let body = estk_.tg().meter_map().next_msr_top(crnt_.tick);
+        if self.msr_start.as_ref().is_some_and(|(b, _)| *b == body) {
+            return; // その小節頭から、小節の予定のフレーズが始まる
+        }
         self.gen_instance(body, estk_, pbp);
     }
     pub fn stop(&mut self) {
         self.reserved_start = None;
+        self.msr_start = None;
     }
     /// 拍子変更を予約したあとにコールされる。鳴り終わったあとの最初の小節頭を、新しい小節線で数え直す。
     /// すでに作った次のループの instance が、まだ本体を始めておらず、本体の開始が新しい小節線で小節の途中になるときは、
@@ -354,11 +410,18 @@ impl PhrLoopManager {
         during_play: bool,
     ) {
         if msg.evts.is_empty() && msg.whole_tick == 0 {
-            if msg.ana.is_empty() {
+            if !msg.ana.is_empty() {
+                self.rcv_ana(msg.ana, crnt_);
+            } else if let PhrStart::Msr(msr) = msg.start
+                && during_play
+            {
+                let stock = PhrStock::empty_at_msr(msg);
+                self.rcv_msr_start(msr, stock, crnt_.tick, estk_, pbp);
+            } else if matches!(msg.start, PhrStart::Msr(_) | PhrStart::Past { .. }) {
+                self.phr_stock[0] = PhrStock::empty();
+            } else {
                 // phrase = [] かつ ana = [] のときは、Phrase Loop を削除する
                 self.empty_phrase(msg, crnt_, estk_);
-            } else {
-                self.rcv_ana(msg.ana, crnt_);
             }
         } else {
             // Phrase 入力イベントがあった場合
@@ -396,6 +459,7 @@ impl PhrLoopManager {
         self.phr_idx = 0;
         self.reserved_start = None;
         self.new_phrase = false;
+        self.msr_start = None;
         self.del_at = None;
         self.a_is_gened_last = true;
         self.begin_phr_ev = false;
@@ -623,18 +687,29 @@ impl PhrLoopManager {
         pbp: PartBasicPrm,
         during_play: bool,
     ) {
-        let stock = PhrStock::with_margin(msg);
+        let mut stock = PhrStock::with_margin(msg);
 
         match stock.phr.vari.clone() {
             PhraseAs::Normal => {
                 #[cfg(feature = "verbose")]
                 println!("PhrLoopManager::append_phrase: id: {:?}", self.loop_id);
                 let start = stock.phr.start;
-                self.phr_stock[0] = stock;
-                if during_play {
-                    self.start_normal(start, crnt_.tick, estk_, pbp);
-                } else {
+                if !during_play {
+                    if start == PhrStart::Resend {
+                        stock.phr.start = self.phr_stock[0].phr.start; // 始まり方は変えない
+                    }
+                    self.phr_stock[0] = stock;
                     self.phr_idx = 0;
+                } else if let PhrStart::Msr(msr) = start {
+                    self.rcv_msr_start(msr, stock, crnt_.tick, estk_, pbp);
+                } else if start == PhrStart::Resend
+                    && let Some((_, waiting)) = &mut self.msr_start
+                {
+                    // 送り直したのは、小節の予定で始まるのを待っているフレーズ
+                    *waiting = stock;
+                } else {
+                    self.phr_stock[0] = stock;
+                    self.start_normal(start, crnt_.tick, estk_, pbp);
                 }
             }
             PhraseAs::Variation(_v) => {
@@ -649,6 +724,96 @@ impl PhrLoopManager {
                 // Measure 指定 Phrase
                 self.phr_stock.push(stock);
             }
+        }
+    }
+    /// 再生を始めたときの、最初の Normal。前の小節から始まっていたもの（Past）は、途中から鳴らす
+    fn start_from_stock(&mut self, body: AbsTick, estk: &mut ElapseStack, pbp: PartBasicPrm) {
+        match std::mem::take(&mut self.phr_stock[0].phr.start) {
+            PhrStart::Past { tick, .. } if tick > 0 => {
+                if let Some(passed) = self.phr_stock[0].tick_in_loop(tick) {
+                    let from = body + (-1); // body からの音は鳴らす
+                    self.gen_instance_after(body + (-passed), from, estk, pbp);
+                }
+            }
+            _ => self.gen_instance(body, estk, pbp),
+        }
+    }
+    /// 再生中に、小節の予定から送られた Normal（空のものを含む）を受け取った
+    fn rcv_msr_start(
+        &mut self,
+        msr: i32,
+        stock: PhrStock,
+        now: AbsTick,
+        estk: &mut ElapseStack,
+        pbp: PartBasicPrm,
+    ) {
+        let body = estk.tg().meter_map().msr_top(msr);
+        let in_time = now < body + (-stock.lead);
+        self.msr_start = Some((body, stock));
+        if !in_time {
+            self.begin_msr_start(Some(now), estk, pbp);
+        }
+    }
+    /// 小節の予定から送られた Normal に切り替える。鳴っているフレーズは、その小節頭で切る。
+    /// 送られるのが遅かったときは、late に今の時点を渡す。その小節頭から始まっていたものとして、今より後の音だけを鳴らす
+    fn begin_msr_start(
+        &mut self,
+        late: Option<AbsTick>,
+        estk: &mut ElapseStack,
+        pbp: PartBasicPrm,
+    ) {
+        let Some((body, stock)) = self.msr_start.take() else {
+            return;
+        };
+        let now = late.unwrap_or(body);
+        let at = body.max(now);
+        let empty = stock.is_empty();
+        self.phr_stock[0] = if empty { PhrStock::empty() } else { stock };
+        // その時点で Variation が鳴るなら、最後まで鳴らし、そのあと頭から
+        let vari_reserved = matches!(self.reserved_start, Some((t, _)) if t <= at);
+        let vari_playing = self.phr_idx != 0
+            && self
+                .crnt_phr()
+                .is_some_and(|w| w.body_start <= at && at < w.body_end);
+        if vari_reserved || vari_playing {
+            return;
+        }
+        self.phr_idx = 0;
+        self.new_phrase = false;
+        if empty {
+            self.end_phrase(at);
+        } else if late.is_none() {
+            self.gen_instance(body, estk, pbp);
+        } else if now < body {
+            self.gen_instance_after(body, now, estk, pbp);
+        } else if let Some(passed) = self.phr_stock[0].tick_in_loop(now - body) {
+            self.gen_instance_after(now + (-passed), now, estk, pbp);
+        } else {
+            self.end_phrase(at); // もう鳴り終わっているはず
+        }
+    }
+    /// 鳴っているフレーズを at で終わらせ、次のループは作らない
+    fn end_phrase(&mut self, at: AbsTick) {
+        for inst in [self.phr_instance_a.as_mut(), self.phr_instance_b.as_mut()]
+            .into_iter()
+            .flatten()
+        {
+            inst.decided = true;
+            inst.phrase.borrow_mut().cut_at(at);
+        }
+        self.del_at = Some(at);
+    }
+    /// 小節頭のあとで分かった、body から始まる Variation（0: なし）を予約する
+    pub fn reserve_variation(&mut self, vari_num: usize, body: AbsTick) {
+        let vari = PhraseAs::Variation(vari_num);
+        if vari_num != 0 && self.exists_same_vari(&vari).is_some() {
+            let gened = self.phr_stock[self.phr_idx].phr.vari == vari
+                && self.crnt_phr().is_some_and(|w| w.body_start == body);
+            if !gened {
+                self.reserved_start = Some((body, vari));
+            }
+        } else if matches!(&self.reserved_start, Some((t, PhraseAs::Variation(_))) if *t == body) {
+            self.reserved_start = None;
         }
     }
     /// 再生中に受け取った Normal（phr_stock[0] に入れたもの）を、start に従って始める
@@ -688,7 +853,7 @@ impl PhrLoopManager {
                 let new_period = self.phr_stock[0].period();
                 let in_last_msr = next_top >= w.body_end;
                 let chase = match start {
-                    PhrStart::LoopEnd => false,
+                    PhrStart::LoopEnd | PhrStart::Msr(_) | PhrStart::Past { .. } => false,
                     // 長いフレーズを最後の小節で受け取ったときは、次の小節から鳴らすつもりの、違うフレーズかもしれない
                     PhrStart::Chase => {
                         new_period == period || (new_period > period && !in_last_msr)
@@ -750,14 +915,7 @@ impl PhrLoopManager {
             }
             // 鳴っている Phrase Loop は次の小節頭で終わらせ、次のループは作らない
             let at = estk_.tg().meter_map().next_msr_top(crnt_.tick);
-            for inst in [self.phr_instance_a.as_mut(), self.phr_instance_b.as_mut()]
-                .into_iter()
-                .flatten()
-            {
-                inst.decided = true;
-                inst.phrase.borrow_mut().cut_at(at);
-            }
-            self.del_at = Some(at);
+            self.end_phrase(at);
         }
     }
     fn exists_same_vari(&self, vari: &PhraseAs) -> Option<usize> {

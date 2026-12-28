@@ -77,7 +77,8 @@ pub struct TickGen {
     tick_from_base: f64,  // base_tick からの経過 tick 数（elastic 適用前）
     crnt_tick: AbsTick,   // 現在の絶対 tick（elastic 適用後）
     crnt_msr: i32,        // 小節番号（最初の小節からイベントを出すため、-1初期化)
-    start_top: AbsTick,   // 鳴らし始める小節の頭（start で決める。その前は開始ののりしろ）
+    start_msr: i32,       // 鳴らし始める小節（start で決める）
+    start_top: AbsTick,   // その小節の頭（その前は開始ののりしろ）
     crnt_tick_inmsr: i32, // 現在の小節内の tick 数
     crnt_time: Instant,   // 現在の時刻
     bpm_rate: f64,        // bpm 変化率 (1.0=変化なし、0.5=1/2、2.0=2倍)
@@ -121,6 +122,7 @@ impl TickGen {
                 depth: 0.0,
             },
             crnt_msr: -1,
+            start_msr: 0,
             start_top: AbsTick::new(0),
             crnt_tick_inmsr: 0,
             crnt_time: Instant::now(),
@@ -138,12 +140,14 @@ impl TickGen {
         }
     }
     /// 再生中の拍子変更。now より後の最初の小節頭から反映する（change_meter_at_msrtop() で）
+    /// at_msr: それより後の小節の頭から変えるとき、その小節
     /// rit. の途中では拍子を変えない。rit. の途中の小節頭からの変更は、rit. が終わる小節頭まで延期する
-    pub fn reserve_meter(&mut self, meter: Meter) {
-        let msr = self
+    pub fn reserve_meter(&mut self, meter: Meter, at_msr: Option<i32>) {
+        let next_msr = self
             .meter_map
             .to_msr_tick(self.meter_map.next_msr_top(self.crnt_tick))
             .0;
+        let msr = at_msr.map_or(next_msr, |m| m.max(next_msr));
         if self.rit_pending && self.start_mt.msr < msr && msr < self.rit_end_msr {
             println!(
                 ">>>Meter change is postponed to the end of rit.: Msr {}",
@@ -151,7 +155,7 @@ impl TickGen {
             );
             self.meter_map.reserve_at_msr(self.rit_end_msr, meter);
         } else {
-            self.meter_map.reserve(self.crnt_tick, meter);
+            self.meter_map.reserve_at_msr(msr, meter);
         }
     }
     /// 未再生時の拍子変更。すぐに反映する
@@ -216,8 +220,7 @@ impl TickGen {
         self.fermata_tick_inmsr = 0;
         let start_msr = if resume {
             // 開始ののりしろの間に止めたときは、そのとき鳴らし始めるはずだった小節
-            let stop_msr = self.crnt_msr.max(self.start_msr());
-            stop_msr.max(1)
+            self.crnt_msr.max(self.start_msr).max(1)
         } else {
             1
         };
@@ -227,6 +230,7 @@ impl TickGen {
         if latest != self.meter {
             self.change_beat_event(latest);
         }
+        self.start_msr = start_msr;
         self.start_top = self.meter_map.msr_top(start_msr);
         let prev_top = self.meter_map.msr_top(start_msr - 1);
         self.base_tick = self.start_top + (-margin.clamp(0, self.start_top - prev_top));
@@ -248,7 +252,7 @@ impl TickGen {
     }
     /// 鳴らし始める小節
     pub fn start_msr(&self) -> i32 {
-        self.meter_map.to_msr_tick(self.start_top).0
+        self.start_msr
     }
     /// 再生を止めたときに呼ぶ。rit. は準備中・続きの予約も含めてすべてクリアする
     pub fn stop(&mut self) {
@@ -344,7 +348,9 @@ impl TickGen {
         self.origin_time = Instant::now();
         self.crnt_time = Instant::now();
         self.crnt_msr = msr;
+        self.start_msr = msr;
         self.base_tick = self.meter_map.msr_top(msr);
+        self.start_top = self.base_tick;
         self.tick_from_base = 0.0;
         self.crnt_tick = self.base_tick;
         self.crnt_tick_inmsr = 0;

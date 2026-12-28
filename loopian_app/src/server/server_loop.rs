@@ -10,6 +10,7 @@ use std::error::Error;
 use std::fs;
 use std::io;
 use std::sync::{mpsc, mpsc::*};
+use std::time::Duration;
 
 //use crate::cmd::cmdparse;
 use crate::gen_elapse_thread;
@@ -23,10 +24,12 @@ pub const RASPI_PIN_FOR_QUIT: u8 = 26;
 #[cfg(feature = "raspi")]
 pub const RASPI_PIN_FOR_RECONNECT: u8 = 16;
 
+/// CUI モードで、入力を待ちながら休む時間
+const CUI_WAIT: Duration = Duration::from_millis(10);
+
 pub struct LoopianServer {
     ui_hndr: mpsc::Receiver<UiMsg>,
     itxt: InputText,
-    cui_mode: bool,
 }
 impl LoopianServer {
     pub fn new() -> Self {
@@ -34,7 +37,6 @@ impl LoopianServer {
         Self {
             ui_hndr: rxui,
             itxt: InputText::new(txmsg),
-            cui_mode: false,
         }
     }
     fn read_from_midi(&mut self) -> u8 {
@@ -63,40 +65,47 @@ impl LoopianServer {
         // MIDI PC Message (0-127)
         println!("Get Command!: {:?}", pc_num);
         if pc_num < MAX_PATTERN_NUM {
-            let fname = format!("{}.lpn", pc_num);
-            let command_stk = self.load_lpn_when_pc(fname);
-            for one_cmd in command_stk.iter() {
-                let _answer = self.itxt.put_and_get_responce(one_cmd);
+            // `!msr(M)` のブロックは、小節の予定に入る
+            let path = format!("pattern/{pc_num}.lpn");
+            println!("Pattern File: {}", path);
+            match fs::read_to_string(path) {
+                Ok(content) => {
+                    self.itxt.set_loaded_text(pc_num.to_string(), &content);
+                    self.itxt.set_command("!t".to_string(), &mut Vec::new());
+                }
+                Err(_err) => println!("Can't open a file"),
             }
         }
     }
-    fn load_lpn_when_pc(&mut self, fname: String) -> Vec<String> {
-        let mut command: Vec<String> = Vec::new();
-        let path = "pattern/".to_owned() + &fname;
-        println!("Pattern File: {}", path);
-        match fs::read_to_string(path) {
-            Ok(content) => {
-                for line in content.lines() {
-                    let mut comment = false;
-                    if line.len() > 1 {
-                        // コメントでないか、過去の 2023.. が書かれてないか
-                        let notxt = line[0..2].to_string();
-                        if notxt == "//" || notxt == "20" {
-                            comment = true;
-                        }
-                    }
-                    if !line.is_empty() && !comment {
-                        command.push(line.to_string());
-                    }
+    /// 標準入力から受け取った 1 行を実行する
+    fn input_line(&mut self, input: &str) {
+        if input.starts_with('!') {
+            let lines = self.itxt.get_scroll_lines().len();
+            self.itxt.set_command(input.to_string(), &mut Vec::new());
+            for (_, _, text) in self.itxt.get_scroll_lines().iter().skip(lines) {
+                println!("{}", text);
+            }
+        } else if let Some(answer) = self.itxt.put_and_get_responce(input) {
+            println!("{}", answer.0);
+        }
+    }
+    /// 標準入力を読むスレッドを作る。読むのを待つ間も、小節の予定を送れるようにするため
+    fn gen_stdin_thread() -> Receiver<String> {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in io::stdin().lines() {
+                let line = line.expect("Failed to read line.");
+                if tx.send(line.trim().to_string()).is_err() {
+                    break;
                 }
             }
-            Err(_err) => println!("Can't open a file"),
-        };
-        command
+        });
+        rx
     }
 }
 pub fn cui_loop() {
     let mut srv = LoopianServer::new();
+    let mut stdin: Option<Receiver<String>> = None; // CUI モードの標準入力
     // Raspberry Pi5 のピン配の初期設定
     #[cfg(feature = "raspi")]
     let pinq = get_rasp_pin(RASPI_PIN_FOR_QUIT);
@@ -105,27 +114,24 @@ pub fn cui_loop() {
     #[cfg(feature = "raspi")]
     let mut reconnect_sw = false;
     loop {
-        if srv.cui_mode {
-            // 標準入力から文字列を String で取得
-            let mut buf = String::new();
-            io::stdin()
-                .read_line(&mut buf)
-                .expect("Failed to read line.");
-            let input = buf.trim().to_string();
-            if input == "q" || input == "quit" {
-                break; // 終了
-            }
-            if let Some(answer) = srv.itxt.put_and_get_responce(&input) {
-                println!("{}", answer.0);
-            }
+        // 小節の予定を、再生に合わせて送る
+        srv.itxt.auto_load_command(&mut Vec::new());
+        if let Some(rx) = &stdin {
+            // 標準入力から文字列を受け取る（なければ少し休む）
             srv.sync_during_play_from_queue();
+            match rx.recv_timeout(CUI_WAIT) {
+                Ok(input) if input == "q" || input == "quit" => break, // 終了
+                Ok(input) => srv.input_line(&input),
+                Err(RecvTimeoutError::Timeout) => (),
+                Err(RecvTimeoutError::Disconnected) => stdin = None, // 標準入力が閉じた
+            }
         } else {
             //  Read imformation from StackElapse/Gpio
             let rtn = srv.read_from_midi();
             if rtn == MAX_PATTERN_NUM {
                 break; // 終了
             } else if rtn == MAX_PATTERN_NUM + 1 {
-                srv.cui_mode = true;
+                stdin = Some(LoopianServer::gen_stdin_thread());
             }
             #[cfg(feature = "raspi")]
             {

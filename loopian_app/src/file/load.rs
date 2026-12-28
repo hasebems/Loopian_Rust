@@ -4,7 +4,6 @@
 //  https://opensource.org/licenses/mit-license.php
 //
 use super::lpn_file::*;
-use crate::common::lpnlib::*;
 use crate::common::txt_common::*;
 use std::fs;
 //*******************************************************************
@@ -40,26 +39,26 @@ impl LoadBuffer {
     pub fn load_lpn(&mut self, path: Option<&str>) -> bool {
         let fp_string = self.gen_lpn_file_name(self.file_name.clone(), path);
         let fp = self.path_str(&fp_string);
-        self.loaded_text = Vec::new();
         match fs::read_to_string(fp) {
-            Ok(content) => {
-                for line in content.lines() {
-                    if line.len() > 1 {
-                        let notxt = line[0..2].to_string();
-                        if notxt == "//" || notxt == "20" || notxt == "!l" {
-                            // コメントでないか、過去の 2023.. が書かれてないか、loadではないか
-                            continue;
-                        }
-                    }
-                    // ここまで来たら、読み込む行
-                    if !line.is_empty() {
-                        self.loaded_text.push(line.to_string());
-                    }
-                }
+            Ok(content) => self.set_text(&content),
+            Err(_err) => {
+                self.loaded_text = Vec::new();
+                println!("Can't open a file");
             }
-            Err(_err) => println!("Can't open a file"),
         };
         !self.loaded_text.is_empty()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.loaded_text.is_empty()
+    }
+    /// ファイルの内容から、読み込む行を取り出す
+    pub fn set_text(&mut self, content: &str) {
+        // コメント、過去の 2023.. が書かれた行、load、空行は読み込まない
+        self.loaded_text = content
+            .lines()
+            .filter(|l| !l.is_empty() && !["//", "20", "!l"].iter().any(|p| l.starts_with(p)))
+            .map(|l| l.to_string())
+            .collect();
     }
     /// .lpn ファイルから !rd(num): data 形式の行を読み込み、data 部分を返す
     pub fn read_line_from_lpn(&self, _path: Option<&str>, num: usize) -> Option<String> {
@@ -163,132 +162,26 @@ impl LoadBuffer {
 
         txt_this_time
     }
-    /// ファイル内で !msr() を使ったデータにおいて、
-    /// 指定された小節数から次の !msr() までのデータを返す
-    pub fn get_from_msr_to_next(&self, mt: MsrTick) -> (Vec<String>, Option<MsrTick>) {
-        let mut txt_this_time: Vec<String> = Vec::new();
-        let mut idx: usize = 0;
-        let start_msr: usize = mt.msr as usize;
-        let msr_exists = |ctxt: &str| ctxt.len() > 5 && ctxt[0..5] == *"!msr(";
-
-        // 先頭を探す
-        if start_msr != 0 {
-            for crnt in self.loaded_text.iter().enumerate() {
-                let ctxt = crnt.1;
-                if msr_exists(ctxt) && extract_number_from_parentheses(ctxt) == Some(start_msr) {
-                    idx = crnt.0 + 1;
-                    break;
+    /// 最初の !msr() より前の行と、!msr() ごとの (小節, 次の !msr() までの行) に分ける。
+    /// !blk() と !rd() の行は除く
+    pub fn split_by_msr(&self) -> (Vec<String>, Vec<(i32, Vec<String>)>) {
+        let mut head: Vec<String> = Vec::new();
+        let mut blocks: Vec<(i32, Vec<String>)> = Vec::new();
+        let mut in_blk = false;
+        for txt in self.loaded_text.iter() {
+            if txt.starts_with("!msr(") {
+                in_blk = false;
+                let msr = extract_number_from_parentheses(txt).unwrap_or(0);
+                blocks.push((msr as i32, Vec::new()));
+            } else if txt.starts_with("!blk(") {
+                in_blk = true;
+            } else if !in_blk && !txt.starts_with("!rd(") {
+                match blocks.last_mut() {
+                    Some((_, lines)) => lines.push(txt.clone()),
+                    None => head.push(txt.clone()),
                 }
             }
         }
-
-        // ここから txt_this_time に記録
-        let blk_starts = |ctxt: &str| ctxt.len() > 5 && ctxt[0..5] == *"!blk(";
-        let rd_exists = |ctxt: &str| ctxt.len() > 4 && ctxt[0..4] == *"!rd(";
-        let mut blk_keeps = false;
-        for ctxt in self.loaded_text.iter().skip(idx) {
-            if msr_exists(ctxt) {
-                // !msr() の場合
-                let msr = extract_number_from_parentheses(ctxt).unwrap_or(0);
-                return (
-                    txt_this_time,
-                    Some(MsrTick {
-                        msr: msr.try_into().unwrap_or(0),
-                        tick: 0,
-                        tick_for_onemsr: 0,
-                    }),
-                );
-            } else if blk_starts(ctxt) {
-                blk_keeps = true;
-            } else if blk_keeps {
-                if ctxt.is_empty() {
-                    // 空行
-                    blk_keeps = false;
-                }
-            } else if rd_exists(ctxt) {
-            } else {
-                txt_this_time.push(ctxt.clone());
-            }
-        }
-        // 最後まで行った場合
-        (
-            txt_this_time,
-            Some(MsrTick {
-                msr: LAST,
-                tick: 0,
-                tick_for_onemsr: 0,
-            }),
-        )
-    }
-    /// ファイル内で !msr() を使ったデータにおいて、
-    /// 最初から、指定された小節後最初の !msr() までのデータを返す
-    pub fn get_from_0_to_mt(&self, mt: MsrTick) -> (Vec<String>, Option<MsrTick>) {
-        let mut txt_this_time: Vec<String> = Vec::new();
-        let mut next_msr_tick = None;
-        let msr_exists = |ctxt: &str| ctxt.len() > 5 && ctxt[0..5] == *"!msr(";
-        let crnt_msr = mt.msr as usize;
-        // 先頭を探す
-        if crnt_msr != 0 {
-            for crnt in self.loaded_text.iter().enumerate() {
-                let ctxt = crnt.1;
-                if msr_exists(ctxt) {
-                    // !msr() の場合
-                    if let Some(msr) = extract_number_from_parentheses(ctxt)
-                        && msr >= crnt_msr
-                    {
-                        next_msr_tick = Some(MsrTick {
-                            msr: (msr as i32),
-                            tick: 0,
-                            tick_for_onemsr: 0,
-                        });
-                        break;
-                    }
-                } else {
-                    txt_this_time.push(ctxt.clone());
-                }
-            }
-        }
-        if next_msr_tick.is_none() {
-            next_msr_tick = Some(MsrTick {
-                msr: LAST,
-                tick: 0,
-                tick_for_onemsr: 0,
-            });
-        }
-        (txt_this_time, next_msr_tick)
-    }
-    /// ファイル内で !msr() を使ったデータにおいて、
-    /// 指定された小節に !msr() があれば、そのデータを返す
-    pub fn get_from_msr(&self, mt: MsrTick) -> (Vec<String>, Option<MsrTick>) {
-        let mut txt_this_time: Vec<String> = Vec::new();
-        let mut next_msr_tick = None;
-        let msr_exists = |ctxt: &str| ctxt.len() > 5 && ctxt[0..5] == *"!msr(";
-        let crnt_msr = mt.msr as usize;
-        let mut sw = false;
-        // 先頭を探す
-        if crnt_msr != 0 {
-            for crnt in self.loaded_text.iter().enumerate() {
-                let ctxt = crnt.1;
-                if msr_exists(ctxt) {
-                    // !msr() の場合
-                    if let Some(msr) = extract_number_from_parentheses(ctxt) {
-                        if msr == crnt_msr {
-                            sw = true;
-                        } else if sw {
-                            // すでに !msr() が見つかっているので、ここで終了
-                            next_msr_tick = Some(MsrTick {
-                                msr: (msr as i32),
-                                tick: 0,
-                                tick_for_onemsr: 0,
-                            });
-                            break;
-                        }
-                    }
-                } else if sw {
-                    txt_this_time.push(ctxt.clone());
-                }
-            }
-        }
-        (txt_this_time, next_msr_tick)
+        (head, blocks)
     }
 }

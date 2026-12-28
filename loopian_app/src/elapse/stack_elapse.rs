@@ -527,7 +527,8 @@ impl ElapseStack {
             Rit(m) => self.rit(m),
             Set(m) => self.setting_cmnd(m),
             Efct(m) => self.efct(m),
-            SetMeter(m) => self.set_meter(m),
+            SetMeter(m) => self.set_meter(m, None),
+            SetMeterAt(msr, m) => self.set_meter(m, Some(msr)),
             SetElasticity(m) => self.tg.change_elastic_param(m[0], m[1]),
             Phr(m0, mv) => self.phrase(m0, mv),
             Cmp(m0, mv) => self.composition(m0, mv),
@@ -906,11 +907,12 @@ impl ElapseStack {
     }
     /// 拍子だけを変える。鳴っているループ（フレーズ、composition、ペダル）は止めず、頭にも戻さない。
     /// 揃え直したいときは、ユーザーが改めて sync を送る
-    fn set_meter(&mut self, msg: [i16; 2]) {
+    /// at_msr: 次の小節より後の小節から変えるとき、その小節
+    fn set_meter(&mut self, msg: [i16; 2], at_msr: Option<i32>) {
         let meter = Meter(msg[0] as i32, msg[1] as i32);
         if self.during_play {
             // 次の小節頭から。鳴り終わったあとの小節頭を、新しい小節線で数え直す
-            self.tg.reserve_meter(meter);
+            self.tg.reserve_meter(meter, at_msr);
             let crnt_ = self.last_crnt_tick;
             let parts: Vec<_> = self
                 .piano_part
@@ -942,16 +944,15 @@ impl ElapseStack {
     }
     fn composition(&mut self, part_num: i16, evts: CmpData) {
         println!("Received Composition Message! Part: {}", part_num);
+        let crnt_ = self.last_crnt_tick;
         // cmd は、拍子変更の予約も反映した拍子で composition を読んでいるので、予約を含めた最後の拍子で読む
         let beat_tick = self.tg.meter_map().latest_beat_tick();
         if (0..MAX_ALL_KBD_PART).contains(&(part_num as usize)) {
-            self.piano_part[part_num as usize]
-                .borrow_mut()
-                .rcv_cmps_msg(evts, beat_tick);
+            let pt = self.piano_part[part_num as usize].clone();
+            pt.borrow_mut().rcv_cmps_msg(evts, beat_tick, &crnt_, self);
         } else if (VIOLIN1..=FLOW_VN_PART).contains(&(part_num as usize)) {
-            self.violin_part[part_num as usize - VIOLIN1]
-                .borrow_mut()
-                .rcv_cmps_msg(evts, beat_tick);
+            let pt = self.violin_part[part_num as usize - VIOLIN1].clone();
+            pt.borrow_mut().rcv_cmps_msg(evts, beat_tick, &crnt_, self);
         }
     }
     #[allow(dead_code)]
@@ -967,15 +968,7 @@ impl ElapseStack {
     }
     fn del_composition(&mut self, part_num: i16) {
         println!("Deleted Composition Message! Part: {}", part_num);
-        if (0..MAX_KBD_PART).contains(&(part_num as usize)) {
-            self.piano_part[part_num as usize]
-                .borrow_mut()
-                .rcv_cmps_msg(CmpData::empty(), self.tg().get_beat_tick());
-        } else if (VIOLIN1..=VIOLIN2).contains(&(part_num as usize)) {
-            self.violin_part[part_num as usize - VIOLIN1]
-                .borrow_mut()
-                .rcv_cmps_msg(CmpData::empty(), self.tg().get_beat_tick());
-        }
+        self.composition(part_num, CmpData::empty());
     }
     //*******************************************************************
     //      Pick out playable
@@ -1024,7 +1017,8 @@ impl ElapseStack {
             // bpm
             self.send_msg_to_ui(UiMsg::BpmUi(self.get_bpm(), self.tg.get_bpm_rate()));
             // tick（開始ののりしろの間は、鳴らし始める小節の 1 拍目のまま）
-            let (m, b, t, _c) = if self.during_play && self.tg.in_start_margin() {
+            // そこで止めたときも同じ。resume も、この小節から始まる
+            let (m, b, t, _c) = if self.tg.get_tick().0 < self.tg.start_msr() {
                 (self.tg.start_msr(), 1, 0, 0)
             } else {
                 self.tg.get_tick()

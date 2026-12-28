@@ -9,13 +9,23 @@ use std::sync::mpsc;
 
 pub struct MessageSender {
     msg_hndr: mpsc::Sender<ElpsMsg>,
+    muted: bool, // 送らない
 }
 
 impl MessageSender {
     pub fn new(msg_hndr: mpsc::Sender<ElpsMsg>) -> Self {
-        Self { msg_hndr }
+        Self {
+            msg_hndr,
+            muted: false,
+        }
+    }
+    pub fn set_muted(&mut self, muted: bool) {
+        self.muted = muted;
     }
     pub fn send_msg_to_elapse(&self, msg: ElpsMsg) {
+        if self.muted {
+            return;
+        }
         if let Err(e) = self.msg_hndr.send(msg) {
             println!("Something happened on MPSC for Elps! {e}");
         }
@@ -35,6 +45,23 @@ impl MessageSender {
             }
         }
     }
+    /// そのパートの Normal と variation のうち、入力のあるものを送る
+    pub fn send_part_to_elapse(&self, part: usize, start: PhrStart, gdt: &SeqDataStock) {
+        for i in 0..MAX_VARIATION {
+            let vari = if i == 0 {
+                PhraseAs::Normal
+            } else {
+                PhraseAs::Variation(i)
+            };
+            let mut msg = gdt.get_phrase(part, i).get_final(part as i16, Some(vari));
+            if let ElpsMsg::Phr(_, dt) = &mut msg
+                && !dt.evts.is_empty()
+            {
+                dt.start = start;
+                self.send_msg_to_elapse(msg);
+            }
+        }
+    }
     pub fn send_phrase_to_elapse(
         &self,
         part: usize,
@@ -50,17 +77,24 @@ impl MessageSender {
             self.send_msg_to_elapse(msg);
         }
     }
-    pub fn send_pedal_to_elapse(&self, part: usize, gdt: &SeqDataStock) {
-        self.send_msg_to_elapse(gdt.get_pdlstk(part).get_final(part as i16, None));
+    pub fn send_pedal_to_elapse(&self, part: usize, start: PhrStart, gdt: &SeqDataStock) {
+        let mut msg = gdt.get_pdlstk(part).get_final(part as i16, None);
+        if let ElpsMsg::Phr(_, dt) = &mut msg {
+            dt.start = start;
+        }
+        self.send_msg_to_elapse(msg);
     }
     pub fn clear_phrase_to_elapse(&self, part: usize) {
         self.send_msg_to_elapse(ElpsMsg::PhrX(part as i16));
     }
-    pub fn send_composition_to_elapse(&self, part: usize, gdt: &SeqDataStock) {
-        let cdt = gdt.get_cdstk(part).get_final(part as i16, None);
-        let cmsg = cdt.clone();
-        if let ElpsMsg::Cmp(_c0, cv) = cdt {
-            if cv.evts.is_empty() {
+    /// msr: 小節の予定から送るとき、始める小節
+    pub fn send_composition_to_elapse(&self, part: usize, msr: Option<i32>, gdt: &SeqDataStock) {
+        let mut cmsg = gdt.get_cdstk(part).get_final(part as i16, None);
+        if let ElpsMsg::Cmp(_c0, cv) = &mut cmsg {
+            if let Some(msr) = msr {
+                cv.measure = msr as i16;
+                self.send_msg_to_elapse(cmsg);
+            } else if cv.evts.is_empty() {
                 self.send_msg_to_elapse(ElpsMsg::CmpX(part as i16));
                 println!("Part {part} Composition: No Data!");
             } else {
