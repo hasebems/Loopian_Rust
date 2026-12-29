@@ -675,11 +675,15 @@ This document explains all features of Loopian.
 - `graph.auto(bar,ptn)`: Automatically change patterns when measures change
     - `bar`: number of measures between changes, `ptn`: pattern ID sequence connected by hyphens such as `1-2-3`
     - If `bar` is `0`, auto mode is disabled
-- Pressing shift + space changes Text display status in 4 stages as follows. After 4 returns to 1.
+- Pressing shift + space changes Text display status in 8 stages as follows. After 8 returns to 1.
     - 1: Normal display. Graphic displays as layer behind text.
-    - 2: Scroll Text becomes slightly transparent. Graphic displays as layer in front of text.
-    - 3: Scroll Text becomes very transparent and Input Window hidden. Graphic in front layer.
-    - 4: Only Graphic Pattern, Scroll Text and Input Window hidden. Graphic in front layer.
+    - 2: Same as 1, but Input Window hidden.
+    - 3: Scroll Text becomes slightly transparent. Graphic displays as layer in front of Scroll Text.
+    - 4: Same as 3, but Input Window hidden.
+    - 5: Scroll Text becomes very transparent. Graphic displays as layer in front of Scroll Text.
+    - 6: Same as 5, but Input Window hidden.
+    - 7: Scroll Text hidden. Only Graphic Pattern and Input Window displayed.
+    - 8: Only Graphic Pattern, Scroll Text and Input Window hidden.
 
 ## setting.toml Description
 

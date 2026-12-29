@@ -25,20 +25,42 @@ pub type Resize = loopian_graphic_api::Resize;
 //*******************************************************************
 //      struct Graphic
 //*******************************************************************
+/// Scroll Text の濃さ
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TextVisible {
+enum ScrollDensity {
     Full,
     Pale,
     VeryPale,
-    Invisible,
+    Hidden,
+}
+/// Text の表示状態。Scroll Text の濃さ4種類と、Input Window の有無の組み合わせ
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TextVisible {
+    scroll: ScrollDensity,
+    input: bool,
 }
 impl TextVisible {
+    const DEFAULT: TextVisible = TextVisible {
+        scroll: ScrollDensity::Full,
+        input: true,
+    };
+    /// 同じ濃さで Input Window あり → なし と進み、その次に濃さを変える
     fn next(&self) -> TextVisible {
-        match self {
-            TextVisible::Full => TextVisible::Pale,
-            TextVisible::Pale => TextVisible::VeryPale,
-            TextVisible::VeryPale => TextVisible::Invisible,
-            TextVisible::Invisible => TextVisible::Full,
+        if self.input {
+            return TextVisible {
+                scroll: self.scroll,
+                input: false,
+            };
+        }
+        let scroll = match self.scroll {
+            ScrollDensity::Full => ScrollDensity::Pale,
+            ScrollDensity::Pale => ScrollDensity::VeryPale,
+            ScrollDensity::VeryPale => ScrollDensity::Hidden,
+            ScrollDensity::Hidden => ScrollDensity::Full,
+        };
+        TextVisible {
+            scroll,
+            input: true,
         }
     }
 }
@@ -124,7 +146,7 @@ impl Graphic {
             rs: Resize::default(),
             svce: Some(Box::new(WaterRipple::new(GraphMode::Dark))),
             gmode: GraphMode::Dark,
-            text_visible: TextVisible::Full,
+            text_visible: TextVisible::DEFAULT,
             crnt_time: 0.0,
             top_visible_line: 0,
             max_lines_in_window: 0,
@@ -344,8 +366,9 @@ impl Graphic {
     //*******************************************************************
     pub fn view_loopian(&self, draw: Draw, guiev: &GuiEv, itxt: &InputText, tm: f32) {
         // Scroll Text の表示
-        if self.text_visible != TextVisible::Full && self.text_visible != TextVisible::Invisible {
-            self.scroll_text(draw.clone(), itxt, self.text_visible);
+        let scroll = self.text_visible.scroll;
+        if matches!(scroll, ScrollDensity::Pale | ScrollDensity::VeryPale) {
+            self.scroll_text(draw.clone(), itxt, scroll);
         }
         // Title の表示
         self.view_title(draw.clone());
@@ -354,11 +377,10 @@ impl Graphic {
         self.view_loopian_generative_view(draw.clone(), tm);
 
         // Input Text 表示
-        if self.text_visible != TextVisible::Invisible && self.text_visible == TextVisible::Full {
-            self.scroll_text(draw.clone(), itxt, self.text_visible);
+        if scroll == ScrollDensity::Full {
+            self.scroll_text(draw.clone(), itxt, scroll);
         }
-        if self.text_visible != TextVisible::Invisible && self.text_visible != TextVisible::VeryPale
-        {
+        if self.text_visible.input {
             self.input_text(draw.clone(), itxt, tm);
         }
 
@@ -609,7 +631,7 @@ impl Graphic {
         //draw.rect().color(srgb8(0,255,0)).x_y(input_start_x, base_y).w_h(4.0,4.0);
     }
     /// Scroll Text の描画
-    fn scroll_text(&self, draw: Draw, itxt: &InputText, text_visible: TextVisible) {
+    fn scroll_text(&self, draw: Draw, itxt: &InputText, density: ScrollDensity) {
         fn get_ratio(cnt: usize, max_lines_in_window: usize, gmode: GraphMode) -> f32 {
             let position = (max_lines_in_window - cnt) as f32;
             let fbase = max_lines_in_window as f32;
@@ -646,11 +668,11 @@ impl Graphic {
             let ltrcnt = past_text.chars().count();
             let center_adjust = ltrcnt as f32 * Graphic::SCRTXT_FONT_WIDTH / 2.0;
             let dissapiering = get_ratio(max_lines - 1 - i, self.max_lines_in_window, self.gmode);
-            let alpha = match text_visible {
-                TextVisible::Full => 1,
-                TextVisible::Pale => 2,
-                TextVisible::VeryPale => 3,
-                TextVisible::Invisible => 0,
+            let alpha = match density {
+                ScrollDensity::Full => 1,
+                ScrollDensity::Pale => 2,
+                ScrollDensity::VeryPale => 3,
+                ScrollDensity::Hidden => return,
             };
 
             // underline
