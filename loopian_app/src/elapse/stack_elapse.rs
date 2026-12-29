@@ -18,7 +18,7 @@ use super::elapse_flow::Flow;
 use super::elapse_part::Part;
 use super::elapse_pedal::PedalPart;
 use super::elapse_queue::ElapseQueue;
-use super::tickgen::{CrntTick, RitType, TickGen};
+use super::tickgen::{CrntTick, RitEnd, RitSpec, RitType, TempoPos, TickGen};
 use crate::common::lpnlib::{ElpsMsg::*, *};
 use crate::elapse_loop::elapse_loop_phr::PhraseLoop;
 use crate::elapse_loop::phr_loop_mng::LOOP_MARGIN;
@@ -813,7 +813,12 @@ impl ElapseStack {
                 strength,
                 bar,
                 after,
+                from,
+                to,
             } => {
+                if !self.during_play {
+                    return;
+                }
                 let strength_val = match strength {
                     RitStrength::Poco => 80,
                     RitStrength::Nrm => 60,
@@ -824,12 +829,24 @@ impl ElapseStack {
                     println!(">>>Rit. is ignored: rit. to fine is running");
                     return;
                 }
-                let target_bpm = match after {
-                    RitAfter::Atmp | RitAfter::Fine => self.tg.get_bpm(),
-                    RitAfter::Fermata => 0,
-                    RitAfter::Bpm(bpm) => bpm,
+                let rit_end = match after {
+                    RitAfter::Atmp | RitAfter::Fine => RitEnd::Atmp,
+                    RitAfter::Fermata => RitEnd::Wait,
+                    RitAfter::Bpm(bpm) => RitEnd::Bpm(bpm),
+                    RitAfter::Hold { ms, bpm } => {
+                        RitEnd::Hold(Duration::from_millis(ms as u64), bpm)
+                    }
                 };
-                let end_msr = self.tg.prepare_rit(strength_val, bar as i32, target_bpm);
+                let end_msr = match from {
+                    Some(at) => self.tg.reserve_rit(RitSpec {
+                        ratio: strength_val,
+                        start: self.tempo_pos(at),
+                        bar: bar as i32,
+                        to,
+                        after: rit_end,
+                    }),
+                    None => self.tg.prepare_rit(strength_val, bar as i32, rit_end),
+                };
                 if after == RitAfter::Fine {
                     // rit. が終わる小節の頭で止まる
                     let remain = end_msr - self.tg.get_crnt_tick().msr;
@@ -843,17 +860,33 @@ impl ElapseStack {
                 let rate = rate.clamp(-90, 90);
                 self.tg.set_relative_tempo(rate);
             }
-            MsgRit::Fermata => {
-                self.tg.set_fermata();
+            MsgRit::Fermata { at, ms } => {
+                if self.during_play {
+                    let hold = ms.map(|ms| Duration::from_millis(ms as u64));
+                    self.tg.reserve_fermata(self.tempo_pos(at), hold);
+                }
             }
+        }
+    }
+    fn tempo_pos(&self, at: MsrPos) -> TempoPos {
+        TempoPos::MsrBeat(at.msr.unwrap_or(self.tg.next_msr()), at.pos)
+    }
+    fn set_bpm(&mut self, at: MsrPos, bpm: i16) {
+        self.bpm_stock = bpm;
+        if self.during_play {
+            self.tg.reserve_bpm(self.tempo_pos(at), bpm);
         }
     }
     fn setting_cmnd(&mut self, msg: MsgSet) {
         match msg {
             MsgSet::Bpm(bpm) => {
-                self.bpm_stock = bpm;
-                self.tg.change_bpm(bpm)
+                let next_msr_top = MsrPos {
+                    msr: None,
+                    pos: BeatPos::TOP,
+                };
+                self.set_bpm(next_msr_top, bpm);
             }
+            MsgSet::BpmAt(at, bpm) => self.set_bpm(at, bpm),
             MsgSet::Key(key) => {
                 self.current_key = key as u8;
                 self.piano_part

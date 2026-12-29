@@ -108,6 +108,11 @@ impl Player {
         let t = self.st.tg().get_crnt_tick();
         (t.msr, t.tick_in_msr)
     }
+    /// msr 小節目の tick に着いた時刻（ms）と、そのときのテンポ
+    pub fn reach(&mut self, msr: i32, tick: i32) -> (i32, i16) {
+        self.run_to(msr, tick);
+        (self.ms as i32, self.st.tg().get_real_bpm())
+    }
     /// msr 小節目の tick まで進める
     pub fn run_to(&mut self, msr: i32, tick: i32) {
         for _ in 0..200_000 {

@@ -6,6 +6,7 @@ pub mod test_general;
 pub mod test_meter_map;
 pub mod test_msr_schedule;
 pub mod test_phr_start;
+pub mod test_tempo;
 pub mod test_tickgen;
 mod test_tie;
 pub mod tickgen_ref;

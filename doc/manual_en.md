@@ -47,7 +47,8 @@
     - [File Description Rules](#file-description-rules)
     - [File Conversion](#file-conversion)
 - [Additional Extended Specifications](#additional-extended-specifications)
-    - [Playback Control Specifications](#playback-control-specifications)
+    - [Playback Commands](#playback-commands)
+    - [Tempo Changes within a Measure](#tempo-changes-within-a-measure)
     - [Direct Play Mode with the PC Keyboard](#direct-play-mode-with-the-pc-keyboard)
     - [Additional Set Command Specifications](#additional-set-command-specifications)
     - [More Detailed Control of Damper Pedal](#more-detailed-control-of-damper-pedal)
@@ -157,6 +158,7 @@ This document explains all features of Loopian.
 
 * `play` or `p`: Start sequence (from measure 1)
 * `fermata`: Play the first beat of the next measure and stop the beat
+    * `fermata(2)`: Hold for 2 seconds, then continue automatically (see [Tempo Changes within a Measure](#tempo-changes-within-a-measure))
 * `resume`: When the beat is stopped, resume playback from the beginning of that measure
 * `fine`: End sequence after current measure completes
 * `stop`: End sequence immediately
@@ -552,24 +554,22 @@ This document explains all features of Loopian.
 
 ## Additional Extended Specifications
 
-### Playback Control Specifications
+### Playback Commands
 
 - `rit.`: Gradually slow tempo, return to original tempo at beginning of next measure
     - `rit.poco`: Weak slowdown
     - `rit.molto`: Strong slowdown
-    - `rit.fine`: Apply rit. and end performance at the last beat of that measure
-        - Combine with `bar(N)`, e.g. `rit.fine.bar(2)`, to rit. over N measures before ending
+    - `rit.bar(2)`: Apply rit. over 2 measures
+    - `rit.bpm(120)`: Continue at tempo 120 after rit.
+    - `rit.fermata(2)`: Hold for 2 seconds after rit., then continue
     - `rit.fermata`: Play first beat of measure after rit. and stop
         - If ending performance, specify `fine`; to resume, specify `resume`
-    - `rit.molto.fermata`
-    - `rit.bpm(120)`: Start next measure after rit. at tempo 120
-    - `rit.bar(2)`: Apply rit. over 2 measures
-        - `rit.poco.bar(2)`
-        - `rit.poco.bar(2).bpm(100)`
-        - N in bar(N) can be any number
-    - If you enter rit. during a rit. or a fermata, it continues as another rit. from the measure where the current rit. ends, starting at the tempo reached there
+    - `rit.fine`: Apply rit. and end performance at the end of that measure
+    - These can be combined, e.g. `rit.poco.bar(2).bpm(100)`
+    - To start or end in the middle of a measure, see [Tempo Changes within a Measure](#tempo-changes-within-a-measure)
+    - If you enter rit. during a rit. or a fermata, it continues as another rit. from where the current rit. ends, starting at the tempo reached there
         - Only one continuation can be reserved; the one entered later remains
-        - After a fermata, it starts from the resumed measure
+        - After a fermata, it starts from where playback resumes
     - A rit. entered during `rit.fine` is ignored
     - If you re-enter a `rit.fine` that has not started yet as a rit. without fine, the fine is also canceled
 - `sync`: Synchronize the part's Phrase and Composition at the beginning of the next measure
@@ -591,6 +591,32 @@ This document explains all features of Loopian.
 - Ctrl+V pastes the clipboard text into the input line.
 - By writing `&&` and placing separate commands on both sides, you can specify multiple commands on a single line.
     - `&&` cannot be used within file descriptions.
+
+### Tempo Changes within a Measure
+- Add `.beat(N)` to change the tempo or hold at the start of beat N
+    - `set.bpm(60).beat(3)`: Tempo 60 from beat 3
+    - `fermata(1.5).beat(4)`: Play the note on beat 4, hold for 1.5 seconds, then continue
+    - `rit.beat(4)`: Slow down from the beginning of the measure, return to original tempo at beat 4
+- For `rit.`, `.from(N)` specifies the beat where it starts
+    - `rit.from(2).beat(4)`: Slow down from beat 2, return to original tempo at beat 4
+    - `rit.from(3).bar(2).beat(4)`: Slow down from beat 3, return to original tempo at beat 4 of the next measure
+    - `rit.from(2).beat(4).fermata(2).bpm(60)`: Hold for 2 seconds at beat 4, then continue at tempo 60
+- Write positions inside a beat as fractions. `beat(2:1/2)` is halfway through beat 2; `beat(2:1/3)` is the second note of a triplet on beat 2
+- Under `!msr(M)` in a file, beats refer to measure M; in the Input Window, to the next measure
+
+```
+!msr(8)
+rit.from(3).fermata(2)
+[d,r,m,f]
+
+!msr(9)
+set.bpm(60).beat(3)
+[s,f,m,r]
+```
+
+- Tempo changes and fermatas written in the middle of a rit. take effect where the rit. ends
+- `.beat(N)` cannot be used with `fermata` without seconds, or with `rit.fine`
+- `.beat(N)`, `.from(N)` and `fermata(S)` can be used only during playback or under `!msr(M)`
 
 ### Direct Play Mode with the PC Keyboard
 

@@ -72,6 +72,7 @@ Cargo workspace（edition 2024）。
     - `refactor260321.md`: cmd 層の構造的な問題の指摘と、リファクタリングの記録
     - `plus&at260907.md`: `[]+` と `@n=` の問題、追加フレーズ入力機構の再設計と実装
     - `nannou261119.md`: nannou 0.19 → 0.20 の移行
+    - `tempo_in_measure261229.md`: 小節の途中でのテンポ変更・fermata・rit.
     - `cpu_load261119.md`: CPU 負荷の削減（MIDI 受信、垂直同期、演奏スレッドの休み）
 - `doc/develop_memo/`: 個人の開発メモ。**フォルダごと .gitignore されている**ので、git で管理したい内容は `doc/record/` に書く
 - 記録・メモのファイル名は `<トピック><yymmdd>.md` の形

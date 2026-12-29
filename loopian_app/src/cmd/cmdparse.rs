@@ -37,6 +37,8 @@ pub enum CmdError {
     BadNumber,
     BadChannel,
     InvalidPart,
+    BadTempoComb, // テンポを変えるコマンドの、組み合わせが正しくない
+    NotPlaying,
     Phrase(PhraseCmdError),
     Composition(CompositionCmdError),
 }
@@ -58,6 +60,8 @@ pub fn cmd_error_to_text(error: &CmdError) -> String {
         CmdError::BadNumber => "Number is wrong.".to_string(),
         CmdError::BadChannel => "Channel number is wrong.".to_string(),
         CmdError::InvalidPart => "what?".to_string(),
+        CmdError::BadTempoComb => "This combination can't be used!".to_string(),
+        CmdError::NotPlaying => "Not playing now!".to_string(),
         CmdError::Phrase(PhraseCmdError::PendingMismatch) => {
             "Unfinished phrase input! Close it with a plain [...] first.".to_string()
         }
@@ -165,6 +169,10 @@ pub fn classify_cmd(tokens: &[String]) -> CmdKind {
     }
 }
 
+fn is_fermata(token: &str) -> bool {
+    token == "fermata" || token.starts_with("fermata(")
+}
+
 pub struct LoopianCmd {
     pub(super) during_play: bool,
     pub(super) indicator_key_stock: String,
@@ -267,6 +275,15 @@ impl LoopianCmd {
         let tokens = tokenize_cmd(input_text);
         println!("Analyzed Commands: {:?}", tokens);
         match classify_cmd(&tokens) {
+            CmdKind::OneWord | CmdKind::MultiWord if is_fermata(&tokens[0]) => {
+                self.cmd_fermata(&tokens).map(CmdReply::text)
+            }
+            CmdKind::OneWord | CmdKind::MultiWord if matches!(&*tokens[0], "rit" | "rit.") => {
+                self.cmd_rit(&tokens[1..]).map(CmdReply::text)
+            }
+            CmdKind::MultiWord if tokens[0] == "set" && tokens[1].starts_with("bpm(") => {
+                self.cmd_set_bpm(&tokens[1..]).map(CmdReply::text)
+            }
             CmdKind::TogglePlay => Ok(CmdReply::text(self.cmd_dot())),
             CmdKind::Slash => Ok(CmdReply::text(self.letter_slash(input_text))),
             CmdKind::At => Ok(CmdReply::text(self.letter_at(input_text))),
@@ -299,7 +316,6 @@ impl LoopianCmd {
                     })
                 }
                 "effect" => Ok(CmdReply::text(self.cmd_effect(&tokens[1]))),
-                "rit" => Ok(CmdReply::text(self.cmd_rit(tokens[1..].to_vec()))),
                 _ => Err(CmdError::UnknownCommand),
             },
             CmdKind::Unknown => Err(CmdError::UnknownCommand),
@@ -313,7 +329,6 @@ impl LoopianCmd {
             "stop" | "end" => self.cmd_stop(),
             "sync" => self.cmd_sync(""),
             "clear" => self.cmd_clear(""),
-            "fermata" => self.cmd_fermata(),
             "fine" => self.cmd_fine(""),
             "resume" => self.cmd_resume(),
             "reconnect" => self.cmd_reconnect(),
@@ -334,7 +349,6 @@ impl LoopianCmd {
                 self.input_part = LEFT2;
                 "Changed current part to left2.".to_string()
             }
-            "rit" | "rit." => self.cmd_rit(vec![]),
             _ => "what?".to_string(),
         }
     }
@@ -392,10 +406,6 @@ impl LoopianCmd {
         } else {
             "what?".to_string()
         }
-    }
-    fn cmd_fermata(&mut self) -> String {
-        self.sndr.send_msg_to_elapse(ElpsMsg::Rit(MsgRit::Fermata));
-        "Will stop!".to_string()
     }
     fn cmd_fine(&mut self, input_next: &str) -> String {
         if input_next.is_empty() {
@@ -785,56 +795,6 @@ impl LoopianCmd {
             );
         }
         self.dtstk.change_oct(0, true, part_num);
-    }
-    fn cmd_rit(&mut self, mut input_text: Vec<String>) -> String {
-        let mut aft_rit: RitAfter = RitAfter::Atmp;
-        let mut strength: RitStrength = RitStrength::Nrm;
-        let mut bar_num: i16 = 0;
-
-        while !input_text.is_empty() {
-            if input_text[0].chars().any(|x| x == '(') {
-                if let Some((cmd, prm)) = separate_cmnd_and_str(&input_text[0]) {
-                    if cmd == "bar" {
-                        bar_num = prm.parse::<i16>().unwrap_or(0);
-                        if bar_num >= 1 {
-                            // 入力値は、内部値より1大きい
-                            bar_num -= 1;
-                        }
-                    } else if cmd == "bpm" {
-                        if let Ok(tmp) = prm.parse::<i16>() {
-                            aft_rit = RitAfter::Bpm(tmp);
-                        } else {
-                            return "Number is wrong.".to_string();
-                        }
-                    }
-                }
-            } else if input_text[0] == "molto" {
-                strength = RitStrength::Mlt;
-            } else if input_text[0] == "poco" {
-                strength = RitStrength::Poco;
-            } else if input_text[0] == "fermata" {
-                aft_rit = RitAfter::Fermata;
-            } else if input_text[0] == "fine" {
-                aft_rit = RitAfter::Fine;
-            }
-            input_text.remove(0);
-        }
-
-        println!(
-            "Rit,strength:{:?}, bar:{}, after:{:?}",
-            strength, bar_num, aft_rit
-        );
-        self.sndr.send_msg_to_elapse(ElpsMsg::Rit(MsgRit::Strength {
-            strength,
-            bar: bar_num,
-            after: aft_rit,
-        }));
-
-        if aft_rit == RitAfter::Fine {
-            "rit. has started and will be ended!".to_string()
-        } else {
-            "rit. has started!".to_string()
-        }
     }
     /// ElapseStack の UiMsg::TickUi 通知を受けるたびに during_play を同期させる
     pub fn set_during_play(&mut self, playing: bool) {

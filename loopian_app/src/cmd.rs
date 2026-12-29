@@ -1,4 +1,5 @@
 pub mod cmd_set;
+pub mod cmd_tempo;
 pub mod cmdparse;
 pub mod direct_play;
 pub mod input_txt;

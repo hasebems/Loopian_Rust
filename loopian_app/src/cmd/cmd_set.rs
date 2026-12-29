@@ -14,7 +14,6 @@ use crate::common::txt_common::*;
 pub enum SetCommand {
     Key(String),
     Oct(String),
-    Bpm(i16),
     Meter(i16, i16),
     Msr(i16),
     Input(String),
@@ -40,10 +39,6 @@ impl SetCommand {
         match cmd {
             "key" => Ok(Self::Key(prm.to_string())),
             "oct" => Ok(Self::Oct(prm.to_string())),
-            "bpm" => prm
-                .parse::<i16>()
-                .map(Self::Bpm)
-                .map_err(|_| SetCmdError::BadNumber),
             "beat" | "meter" => {
                 let parts = split_by('/', prm.to_string());
                 if parts.len() < 2 {
@@ -166,10 +161,6 @@ impl LoopianCmd {
                 } else {
                     Err(CmdError::UnknownCommand)
                 }
-            }
-            SetCommand::Bpm(bpm) => {
-                self.change_bpm(bpm);
-                Ok("BPM has changed!".to_string())
             }
             SetCommand::Meter(n, d) => {
                 self.change_meter(n, d);

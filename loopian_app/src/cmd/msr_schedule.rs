@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 
 use super::cmd_set::*;
+use super::cmd_tempo::PastTempo;
 use super::cmdparse::*;
 use super::seq_stock::*;
 use crate::common::lpnlib::*;
@@ -78,6 +79,7 @@ fn line_kind(tokens: &[String]) -> LineKind {
                 "meter" | "beat" | "input" => LineKind::Phrase,
                 "oct" | "key" => LineKind::Octave,
                 "msr" => LineKind::Moment,
+                "bpm" if tokens.len() > 2 => LineKind::Moment, // 拍を指定したもの
                 _ => LineKind::Rest,
             },
             "clear" if detect_part(second).is_some() => LineKind::Phrase,
@@ -453,14 +455,19 @@ impl LoopianCmd {
                 self.run_item(*msr, item, Stage::Phrase, start, show);
             }
             self.resend_octave();
+            let mut past = PastTempo::default();
             for item in items.iter() {
                 if !Self::is_moment(item) {
                     self.run_item(*msr, item, Stage::Rest, start, show);
                 } else if show {
                     moments.push(item.clone());
-                } else {
-                    self.apply_past_tempo(item);
+                } else if let SchedCmd::Line(txt) = &item.cmd {
+                    // 前の小節のものは、変わったあとのテンポだけを反映する
+                    past.add(&tokenize_cmd(txt), item.ctx.meter);
                 }
+            }
+            if let Some(bpm) = past.last() {
+                self.change_bpm(bpm);
             }
         }
         if list.last().is_some_and(|(msr, _)| *msr == start_msr) {
@@ -470,22 +477,6 @@ impl LoopianCmd {
     }
     fn is_moment(item: &SchedItem) -> bool {
         matches!(&item.cmd, SchedCmd::Line(txt) if line_kind(&tokenize_cmd(txt)) == LineKind::Moment)
-    }
-    /// 前の小節の `rit...bpm(N)` は、rit. のあとのテンポだけを反映する
-    fn apply_past_tempo(&mut self, item: &SchedItem) {
-        let SchedCmd::Line(txt) = &item.cmd else {
-            return;
-        };
-        let tokens = tokenize_cmd(txt);
-        if tokens[0] == "rit"
-            && let Some(bpm) = tokens.iter().find_map(|t| {
-                separate_cmnd_and_str(t)
-                    .filter(|(cmd, _)| *cmd == "bpm")
-                    .and_then(|(_, prm)| prm.parse::<i16>().ok())
-            })
-        {
-            self.change_bpm(bpm);
-        }
     }
     /// 予定の 1 行を実行する（stage で送るものでなければ、何もしない）
     fn run_item(&mut self, msr: i32, item: &SchedItem, stage: Stage, start: PhrStart, show: bool) {

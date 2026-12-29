@@ -616,6 +616,27 @@ pub enum MsgSync {
     Right,
     All,
 }
+//  小節の中の位置
+/// 1 から数えた拍と、その拍の中の位置（分数）
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BeatPos {
+    pub beat: i16,
+    pub num: i16,
+    pub den: i16,
+}
+impl BeatPos {
+    pub const TOP: Self = Self::beat(1);
+    pub const fn beat(beat: i16) -> Self {
+        Self {
+            beat,
+            num: 0,
+            den: 1,
+        }
+    }
+    pub fn tick_in_msr(&self, tick_for_beat: i32) -> i32 {
+        (self.beat as i32 - 1) * tick_for_beat + tick_for_beat * self.num as i32 / self.den as i32
+    }
+}
 //  Rit
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RitStrength {
@@ -626,9 +647,16 @@ pub enum RitStrength {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RitAfter {
     Atmp,
-    Fermata,
+    Fermata, // resume を待つ
     Fine,
     Bpm(i16),
+    Hold { ms: u32, bpm: Option<i16> }, // 時間を決めた fermata
+}
+/// 効かせる小節（None: 次の小節）と、その中の位置
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MsrPos {
+    pub msr: Option<i32>,
+    pub pos: BeatPos,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MsgRit {
@@ -636,15 +664,21 @@ pub enum MsgRit {
         strength: RitStrength,
         bar: i16,
         after: RitAfter,
+        from: Option<MsrPos>, // None: 今の次の拍から
+        to: Option<BeatPos>,  // 最後の小節の、終わる拍。None: 小節の終わりまで
     },
     // 現状テンポへの倍率: 90..10..0..-10..-90[%]
     Riten(i16),
-    Fermata,
+    Fermata {
+        at: MsrPos,
+        ms: Option<u32>,
+    }, // ms が None なら、resume を待つ
 }
 //  Set
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MsgSet {
     Bpm(i16),
+    BpmAt(MsrPos, i16),
     Key(i16),
     Turn(i16),
     CurrentMsr(i16), // RESUME と一緒に使う

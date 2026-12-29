@@ -5,7 +5,7 @@
 use super::tickgen_ref::{RitType as RefRitType, TickGen as RefTickGen};
 use crate::common::lpnlib::{DEFAULT_TICK_FOR_ONE_MEASURE, Meter};
 use crate::elapse::meter_map::AbsTick;
-use crate::elapse::tickgen::{RitType, TickGen};
+use crate::elapse::tickgen::{RitEnd, RitType, TempoPos, TickGen};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -100,7 +100,11 @@ impl Pair {
                 self.during_play = false;
             }
             Op::Bpm(bpm) => {
-                self.new.change_bpm(bpm);
+                // 止めている間のテンポ変更は、次の start で渡す
+                if self.during_play {
+                    self.new
+                        .reserve_bpm(TempoPos::msr_top(self.new.next_msr()), bpm);
+                }
                 self.old.change_bpm(bpm);
             }
             Op::Meter(n, d) => {
@@ -114,11 +118,16 @@ impl Pair {
                 }
             }
             Op::Rit(ratio, bar, target) => {
-                self.new.prepare_rit(ratio, bar, target);
+                let after = match target {
+                    0 => RitEnd::Wait,
+                    bpm => RitEnd::Bpm(bpm),
+                };
+                self.new.prepare_rit(ratio, bar, after);
                 self.old.prepare_rit(ratio, bar, target);
             }
             Op::Fermata => {
-                self.new.set_fermata();
+                self.new
+                    .reserve_fermata(TempoPos::msr_top(self.new.next_msr()), None);
                 self.old.set_fermata();
             }
             Op::Elastic(t, d) => {
