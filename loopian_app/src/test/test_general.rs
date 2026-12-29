@@ -742,3 +742,48 @@ fn non_ascii_input_ignored() {
     itxt.key_input(KeyInput::Pressed(KeyCode::Backspace, None, false), &mut gmsg);
     assert_eq!(itxt.get_input_text(1000.0, 10.0).0, vec!["a".to_string()]);
 }
+
+/// graph.auto / graph.ptn の番号には、(0/1) や (v/h) の引数を付けられる
+#[test]
+fn graph_number_with_arg() {
+    use crate::graphic::generative_view::{GraphicMsg, GraphicPatternSpec};
+    let (txmsg, _rxmsg) = std::sync::mpsc::channel();
+    let mut cmd = crate::cmd::cmdparse::LoopianCmd::new(txmsg);
+    let spec = |name: &str, arg: Option<&str>| GraphicPatternSpec {
+        name: name.to_string(),
+        arg: arg.map(|x| x.to_string()),
+    };
+    assert_eq!(
+        cmd.put_and_get_responce("graph.auto(4,1(1)-6(h)-6)").unwrap().1,
+        GraphicMsg::AutoPattern {
+            bar: 4,
+            patterns: vec![
+                spec("beatlissa", Some("1")),
+                spec("noteroll", Some("h")),
+                spec("noteroll", None),
+            ],
+        }
+    );
+    assert_eq!(
+        cmd.put_and_get_responce("graph.ptn(6(h))").unwrap().1,
+        GraphicMsg::Pattern {
+            name: "noteroll".to_string(),
+            arg: Some("h".to_string()),
+        }
+    );
+}
+
+/// graph.part(on/off) で、各パートの状況の表示を切り替える
+#[test]
+fn graph_part_visible() {
+    use crate::graphic::generative_view::GraphicMsg;
+    let (txmsg, _rxmsg) = std::sync::mpsc::channel();
+    let mut cmd = crate::cmd::cmdparse::LoopianCmd::new(txmsg);
+    for (txt, msg) in [
+        ("graph.part(off)", GraphicMsg::PartVisible(false)),
+        ("graph.part(on)", GraphicMsg::PartVisible(true)),
+        ("graph.part(x)", GraphicMsg::What),
+    ] {
+        assert_eq!(cmd.put_and_get_responce(txt).unwrap().1, msg);
+    }
+}

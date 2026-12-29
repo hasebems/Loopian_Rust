@@ -23,6 +23,7 @@ fn app_graphic_list_text() -> String {
             .iter()
             .map(|graphic| format!("{}: {}{}", graphic.id, graphic.name, graphic.list_note)),
     );
+    lines.push("ex. graph.auto(4,1(1)-6(h))".to_string()); // 番号に引数を付ける書き方の例
     lines.join("\n")
 }
 

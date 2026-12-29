@@ -683,6 +683,7 @@ set.bpm(60).beat(3)
 - `graph.light`: Change to white-based screen
 - `graph.dark`: Change to black-based screen
 - `graph.title(XXX,YYY)`: Display XXX as title, YYY as subtitle at the top of screen.
+- `graph.part(off)`: Hide the status of each part (`R1 ---`, etc.). `graph.part(on)` shows it again
 - Graphic patterns can be set as follows:
     - `graph.ripple`: Water ripple pattern (default)
     - `graph.voice`: Pattern showing each separated voice as circles
@@ -700,6 +701,7 @@ set.bpm(60).beat(3)
 - `graph.ptn(N)`: Change to the pattern specified by number `N` shown in `graph.list`
 - `graph.auto(bar,ptn)`: Automatically change patterns when measures change
     - `bar`: number of measures between changes, `ptn`: pattern ID sequence connected by hyphens such as `1-2-3`
+    - For patterns with `(0/1)` or `(v/h)`, add the option after the number (e.g. `graph.auto(4,1(1)-6(h))`). If omitted, `0` or `v` is used. The same applies to `graph.ptn(6(h))`
     - If `bar` is `0`, auto mode is disabled
 - Pressing shift + space changes Text display status in 8 stages as follows. After 8 returns to 1.
     - 1: Normal display. Graphic displays as layer behind text.

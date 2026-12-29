@@ -16,6 +16,7 @@ pub enum GraphicMsg {
     LightMode,
     DarkMode,
     TextVisibleCtrl,
+    PartVisible(bool), // 各パートの状況を表示するか
     Title(String, String),
     Pattern {
         name: String,
@@ -66,6 +67,18 @@ pub fn parse_graphic_msg(input_msgs: Vec<String>) -> (String, GraphicMsg) {
             format!("Set Title: {}", title_txt),
             GraphicMsg::Title(title_txt.to_string(), subtitle_txt.to_string()),
         )
+    } else if input_msgs[1].starts_with("part(") {
+        match extract_texts_from_parentheses(&input_msgs[1]).trim() {
+            "on" => (
+                "Part indicator on.".to_string(),
+                GraphicMsg::PartVisible(true),
+            ),
+            "off" => (
+                "Part indicator off.".to_string(),
+                GraphicMsg::PartVisible(false),
+            ),
+            _ => ("what?".to_string(), GraphicMsg::What),
+        }
     } else if input_msgs[1].starts_with("auto") {
         auto_message(&input_msgs[1])
     } else if let Some(ptn_spec) = resolve_ptn_spec(&input_msgs[1]) {

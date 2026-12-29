@@ -110,6 +110,7 @@ pub struct Graphic {
     svce: Option<Box<dyn GenerativeView>>, // Generaative View
     gmode: GraphMode,                      // Graph Mode  (Light or Dark)
     text_visible: TextVisible,
+    part_visible: bool, // 各パートの状況を表示するか
     crnt_time: f32,
     top_visible_line: usize,
     max_lines_in_window: usize,
@@ -147,6 +148,7 @@ impl Graphic {
             svce: Some(Box::new(WaterRipple::new(GraphMode::Dark))),
             gmode: GraphMode::Dark,
             text_visible: TextVisible::DEFAULT,
+            part_visible: true,
             crnt_time: 0.0,
             top_visible_line: 0,
             max_lines_in_window: 0,
@@ -264,6 +266,9 @@ impl Graphic {
             }
             GraphicMsg::TextVisibleCtrl => {
                 self.text_visible = self.text_visible.next();
+            }
+            GraphicMsg::PartVisible(visible) => {
+                self.part_visible = *visible;
             }
             GraphicMsg::Title(title, subtitle) => {
                 self.title = title.clone();
@@ -514,6 +519,9 @@ impl Graphic {
             .x_y(self.rs.eight_indic_left + 120.0, eight_indic_top - 150.0)
             .w_h(400.0, 40.0);
 
+        if !self.part_visible {
+            return;
+        }
         let mut available_part = 0.0;
         for i in 0..(MAX_KBD_PART + MAX_VIOLIN_PART) {
             if let Some(pt_sts) = guiev.get_indicator_direct(INDC_PART + i) {
