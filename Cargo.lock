@@ -3567,7 +3567,7 @@ dependencies = [
 
 [[package]]
 name = "loopian"
-version = "0.7.3"
+version = "0.8.0"
 dependencies = [
  "arboard",
  "bevy",
@@ -3585,14 +3585,14 @@ dependencies = [
 
 [[package]]
 name = "loopian_graphic_api"
-version = "0.7.3"
+version = "0.8.0"
 dependencies = [
  "nannou",
 ]
 
 [[package]]
 name = "loopian_graphics"
-version = "0.7.3"
+version = "0.8.0"
 dependencies = [
  "loopian_graphic_api",
  "nannou",
