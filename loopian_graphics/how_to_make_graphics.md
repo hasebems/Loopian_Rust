@@ -8,7 +8,9 @@
 - `loopian_graphics/src/lib.rs` に `pub mod view_xxx;` を追加する。
 - `loopian_graphics/src/lib.rs` で `use view_xxx::YourGraphic;` を追加する。
 - `loopian_graphics/src/lib.rs` に factory 関数 `create_xxx(ctx: &GraphicContext) -> Option<Box<dyn GenerativeView>>` を追加する。
-- `ensure_builtin_graphics()` に `reg.insert("graph_command_name".to_string(), create_xxx);` を追加する。
+- `loopian_graphics/src/lib.rs` の `BUILTIN_GRAPHICS` の末尾に `BuiltinGraphic::new(番号, "graph_command_name", "", create_xxx),` を追加する。
+    - 番号は `graph.ptn(N)` や `graph.auto` で使われるので、既存の番号は変えず、続きの番号を付ける。
+    - 3番目は `graph.list` で名前の後ろに出す引数の説明（例: `"(v/h)"`）。引数がなければ `""` にする。
 - 引数付きコマンドにしたい場合は `ctx.arg` を使ってパラメータを解釈する。
 - 拍情報が必要な場合は `ctx.meter_text` を使って拍子分子を解釈する。
 - 時間情報が必要な場合は `ctx.crnt_time` を使う。
