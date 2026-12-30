@@ -697,11 +697,12 @@ set.bpm(60).beat(3)
     - `graph.circlethreads`: Pattern where random threads appear in a circle at the center of the screen
     - `graph.noteroll(v/h)`: Pattern where circles appear in a piano-roll style according to note pitch (`v`: vertical, `h`: horizontal)
     - `graph.spring`: Pattern where springs and weights are arranged side by side, with the weights swinging in time with the music
+    - `graph.block(u/d)`: Pattern where stacked square blocks show the loudness of each pitch range like a graphic equalizer (low notes on the left, high notes on the right; `u`: bars rise from the bottom, `d`: bars hang from the top)
 - `graph.list`: Display a numbered list of the patterns above
 - `graph.ptn(N)`: Change to the pattern specified by number `N` shown in `graph.list`
 - `graph.auto(bar,ptn)`: Automatically change patterns when measures change
     - `bar`: number of measures between changes, `ptn`: pattern ID sequence connected by hyphens such as `1-2-3`
-    - For patterns with `(0/1)` or `(v/h)`, add the option after the number (e.g. `graph.auto(4,1(1)-6(h))`). If omitted, `0` or `v` is used. The same applies to `graph.ptn(6(h))`
+    - For patterns with `(0/1)`, `(v/h)`, or `(u/d)`, add the option after the number (e.g. `graph.auto(4,1(1)-6(h))`). If omitted, `0`, `v`, or `u` is used. The same applies to `graph.ptn(6(h))`
     - If `bar` is `0`, auto mode is disabled
 - Pressing shift + space changes Text display status in 8 stages as follows. After 8 returns to 1.
     - 1: Normal display. Graphic displays as layer behind text.

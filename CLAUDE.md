@@ -11,12 +11,12 @@ cargo build                  # デバッグビルド（初回は Bevy を含む�
 cargo build --release
 cargo run                    # GUI 版。リポジトリ直下の settings.toml を読む
 cargo run -- server          # CUI 版（server_loop.rs）
-cargo test                   # loopian_app/src/test/ のテスト
+cargo test                   # 全 crate のテスト
 cargo build --features verbose   # MIDI 受信などの詳細ログ
 ```
 
 - `--features raspi` は Raspberry Pi 用（rppal を使う）。rppal は Linux 専用なので、macOS ではビルドもチェックもできない
-- `cargo test` は全件通る
+- `cargo test` は全件通る。テストは `loopian_app/src/test/` に置く。グラフィックパターン自体のテストだけは、`loopian_graphics` の各 `view_*.rs` の中に書く
 - 起動には `settings.toml` が必要。カレントディレクトリになければ、実行ファイルのディレクトリを探す（`file/settings.rs`）。例は `settings_example.toml`
 
 ## 構成

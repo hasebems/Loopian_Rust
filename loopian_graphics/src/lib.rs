@@ -5,6 +5,7 @@ use loopian_graphic_api::font::FontName;
 use loopian_graphic_api::generative_view::{GenerativeView, GraphMode, GraphicMsg};
 
 pub mod view_beatlissa;
+pub mod view_block;
 pub mod view_circlethds;
 pub mod view_fish;
 pub mod view_jumping;
@@ -17,6 +18,7 @@ pub mod view_voice4;
 pub mod view_wavestick;
 
 use view_beatlissa::BeatLissa;
+use view_block::Block;
 use view_circlethds::CircleThread;
 use view_fish::SchoolOfFish;
 use view_jumping::Jumping;
@@ -78,6 +80,7 @@ const BUILTIN_GRAPHICS: &[BuiltinGraphic] = &[
     BuiltinGraphic::new(9, "spring", "", create_spring),
     BuiltinGraphic::new(10, "voice", "", create_voice),
     BuiltinGraphic::new(11, "wavestick", "", create_wavestick),
+    BuiltinGraphic::new(12, "block", "(u/d)", create_block),
 ];
 
 static GRAPHIC_REGISTRY: OnceLock<Mutex<HashMap<String, GraphicFactory>>> = OnceLock::new();
@@ -207,6 +210,11 @@ fn create_spring(ctx: &GraphicContext<'_>) -> Option<Box<dyn GenerativeView>> {
 fn create_noteroll(ctx: &GraphicContext<'_>) -> Option<Box<dyn GenerativeView>> {
     let roll_mode = ctx.arg.unwrap_or("v");
     Some(Box::new(NoteRoll::new(roll_mode, ctx.gmode)))
+}
+
+fn create_block(ctx: &GraphicContext<'_>) -> Option<Box<dyn GenerativeView>> {
+    let direction = ctx.arg.unwrap_or("u");
+    Some(Box::new(Block::new(direction, ctx.crnt_time)))
 }
 
 pub fn get_view_instance(

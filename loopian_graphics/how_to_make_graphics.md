@@ -15,6 +15,7 @@
 - フォントが必要な場合は `ctx.font_nrm` を使う。
 - アプリ本体から呼ぶコマンドは `graph.graph_command_name` の形式で使う。
 - 引数付きは `graph.graph_command_name(arg)` の形式で使う。
+- パターンのテストは `loopian_app` ではなく、`view_xxx.rs` の末尾の `mod tests` に書く。
 - 追加後に workspace ルートで `cargo check` を実行してビルド確認する。
 - 既存の API crate (`loopian_graphic_api`) には新しい graphic 名を追加しない。
 - 本体に残す特別扱い graphic（現在は ripple）にしない限り、`loopian_app` 側の編集は不要。
