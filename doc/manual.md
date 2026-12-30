@@ -741,12 +741,12 @@ set.bpm(60).beat(3)
     - bar: 何小節ごとに変更するか、 ptn: `1-2-3` のように順番にID番号を、マイナスで繋いで表記
     - `(0/1)`、`(v/h)`、`(u/d)` のあるパターンは、番号の後ろに付けて選ぶ（例: `graph.auto(4,1(1)-6(h))`）。省略すると `0`、`v`、`u` になる。`graph.ptn(6(h))` も同じ
     - bar に 0 を入れると、auto 設定は止まる
-- shift + space で、以下のように8段階で表示する Text の状況を変化させられる。8の次は1に戻る。
-    - 1: 通常の表示。Graphic は文字の後ろのレイヤーとして表示。
+- shift + space で、以下のように8段階で表示する Text の状況を変化させられる。8の次は1に戻る。Graphic は、いつも全ての文字の後ろに表示される。
+    - 1: 通常の表示。
     - 2: 1 から Input Window だけが非表示となる。
-    - 3: Scroll Text が少し薄くなる。Graphic は Scroll Text の前のレイヤーとして表示。
+    - 3: Scroll Text が少し薄くなる。
     - 4: 3 から Input Window だけが非表示となる。
-    - 5: Scroll Text がかなり薄くなる。Graphic は Scroll Text の前のレイヤーとして表示。
+    - 5: Scroll Text がかなり薄くなる。
     - 6: 5 から Input Window だけが非表示となる。
     - 7: Scroll Text が非表示となり、Graphic Pattern と Input Window だけになる。
     - 8: Graphic Pattern のみになり、Scroll Text と Input Window が非表示となる。

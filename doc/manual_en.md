@@ -704,12 +704,12 @@ set.bpm(60).beat(3)
     - `bar`: number of measures between changes, `ptn`: pattern ID sequence connected by hyphens such as `1-2-3`
     - For patterns with `(0/1)`, `(v/h)`, or `(u/d)`, add the option after the number (e.g. `graph.auto(4,1(1)-6(h))`). If omitted, `0`, `v`, or `u` is used. The same applies to `graph.ptn(6(h))`
     - If `bar` is `0`, auto mode is disabled
-- Pressing shift + space changes Text display status in 8 stages as follows. After 8 returns to 1.
-    - 1: Normal display. Graphic displays as layer behind text.
+- Pressing shift + space changes Text display status in 8 stages as follows. After 8 returns to 1. Graphic is always displayed behind all text.
+    - 1: Normal display.
     - 2: Same as 1, but Input Window hidden.
-    - 3: Scroll Text becomes slightly transparent. Graphic displays as layer in front of Scroll Text.
+    - 3: Scroll Text becomes slightly transparent.
     - 4: Same as 3, but Input Window hidden.
-    - 5: Scroll Text becomes very transparent. Graphic displays as layer in front of Scroll Text.
+    - 5: Scroll Text becomes very transparent.
     - 6: Same as 5, but Input Window hidden.
     - 7: Scroll Text hidden. Only Graphic Pattern and Input Window displayed.
     - 8: Only Graphic Pattern, Scroll Text and Input Window hidden.

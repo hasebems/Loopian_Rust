@@ -370,21 +370,18 @@ impl Graphic {
     //      View (no mutable self)
     //*******************************************************************
     pub fn view_loopian(&self, draw: Draw, guiev: &GuiEv, itxt: &InputText, tm: f32) {
-        // Scroll Text の表示
-        let scroll = self.text_visible.scroll;
-        if matches!(scroll, ScrollDensity::Pale | ScrollDensity::VeryPale) {
-            self.scroll_text(draw.clone(), itxt, scroll);
-        }
+        // Generative Pattern（全ての文字の後ろになるように、最初に描く）
+        self.view_loopian_generative_view(draw.clone(), tm);
+
         // Title の表示
         self.view_title(draw.clone());
 
-        // Gererative Pattern
-        self.view_loopian_generative_view(draw.clone(), tm);
-
-        // Input Text 表示
-        if scroll == ScrollDensity::Full {
+        // Scroll Text の表示
+        let scroll = self.text_visible.scroll;
+        if scroll != ScrollDensity::Hidden {
             self.scroll_text(draw.clone(), itxt, scroll);
         }
+        // Input Text 表示
         if self.text_visible.input {
             self.input_text(draw.clone(), itxt, tm);
         }
